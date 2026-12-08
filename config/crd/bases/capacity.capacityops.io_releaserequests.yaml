@@ -1,0 +1,419 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: releaserequests.capacity.capacityops.io
+spec:
+  group: capacity.capacityops.io
+  names:
+    kind: ReleaseRequest
+    listKind: ReleaseRequestList
+    plural: releaserequests
+    shortNames:
+    - rr
+    singular: releaserequest
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.target.name
+      name: Target
+      type: string
+    - jsonPath: .spec.revision
+      name: Revision
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.decision
+      name: Decision
+      type: string
+    - jsonPath: .status.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ReleaseRequest is the Schema for the releaserequests API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ReleaseRequestSpec defines the desired release.
+              The spec is immutable once created except for Cancel.
+            properties:
+              baseline:
+                description: |-
+                  Baseline is the production workload holding the OLD pod template (the Blue
+                  side; for Flagger, the <target>-primary Deployment). Optional for Manual.
+                properties:
+                  apiVersion:
+                    default: apps/v1
+                    type: string
+                  kind:
+                    default: Deployment
+                    enum:
+                    - Deployment
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID pins the exact object; if set and it does not
+                      match, the request fails.
+                    type: string
+                required:
+                - name
+                type: object
+              cancel:
+                description: Cancel requests cancellation; any reservation is released.
+                type: boolean
+              flagger:
+                description: FlaggerReference links a ReleaseRequest to a Flagger
+                  Canary.
+                properties:
+                  canaryName:
+                    type: string
+                  checksum:
+                    description: Checksum is the Flagger webhook checksum identifying
+                      the revision.
+                    type: string
+                required:
+                - canaryName
+                - checksum
+                type: object
+              replicas:
+                description: |-
+                  Replicas is the number of Green replicas. Defaults to the baseline's
+                  current replica count (or the target's spec.replicas if no baseline).
+                format: int32
+                minimum: 1
+                type: integer
+              revision:
+                description: Revision identifies the exact release (Flagger checksum,
+                  image tag, git SHA...).
+                minLength: 1
+                type: string
+              source:
+                default: Manual
+                description: ReleaseSource identifies who created the ReleaseRequest.
+                enum:
+                - Manual
+                - Flagger
+                type: string
+              strategy:
+                default: BlueGreen
+                description: ReleaseStrategy is the deployment strategy of a release.
+                enum:
+                - BlueGreen
+                - RollingUpdate
+                type: string
+              target:
+                description: |-
+                  Target is the workload that holds the NEW pod template (the Green side;
+                  for Flagger, the canary target Deployment).
+                properties:
+                  apiVersion:
+                    default: apps/v1
+                    type: string
+                  kind:
+                    default: Deployment
+                    enum:
+                    - Deployment
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID pins the exact object; if set and it does not
+                      match, the request fails.
+                    type: string
+                required:
+                - name
+                type: object
+            required:
+            - revision
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: target and revision are immutable
+              rule: self.target == oldSelf.target && self.revision == oldSelf.revision
+          status:
+            description: ReleaseRequestStatus defines the observed state of ReleaseRequest.
+            properties:
+              approvalExpiresAt:
+                description: ApprovalExpiresAt is when an unused approval lapses.
+                format: date-time
+                type: string
+              approvedAt:
+                format: date-time
+                type: string
+              available:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  Available is the most constraining remaining quota per resource
+                  (hard - used - other reservations), across all ResourceQuotas.
+                type: object
+              completedAt:
+                format: date-time
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              decision:
+                description: Decision is the outcome of a capacity evaluation.
+                enum:
+                - Fits
+                - Insufficient
+                - Unknown
+                - Unsupported
+                type: string
+              estimatedSurge:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: EstimatedSurge is the promotion rolling-update surge
+                  demand.
+                type: object
+              green:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: Green is the demand of the Green replicas.
+                type: object
+              lastEvaluatedAt:
+                format: date-time
+                type: string
+              mode:
+                description: Mode is the enforcement mode that applied to the last
+                  evaluation.
+                enum:
+                - audit
+                - enforce
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                description: ReleasePhase is the lifecycle phase of a ReleaseRequest.
+                enum:
+                - Requested
+                - Queued
+                - Approved
+                - Deploying
+                - Completed
+                - Failed
+                - Expired
+                - Cancelled
+                - Superseded
+                type: string
+              policy:
+                description: Policy is the name of the CapacityPolicy that applied.
+                type: string
+              protectedHeadroom:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: ProtectedHeadroom is the HPA growth capacity protected
+                  in the namespace.
+                type: object
+              queuedAt:
+                format: date-time
+                type: string
+              quotas:
+                description: Quotas lists per-quota per-resource results (only constraining
+                  entries).
+                items:
+                  description: |-
+                    QuotaEvaluation is the result for one ResourceQuota and one resource name.
+                    Fits is evaluated as: Used + Reserved + Headroom + Required <= Hard.
+                  properties:
+                    fits:
+                      type: boolean
+                    hard:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    headroom:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Headroom is protected HPA growth.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    quota:
+                      type: string
+                    required:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Required is this release's peak demand.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    reserved:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Reserved is outstanding logical reservations of
+                        other releases.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    resource:
+                      description: ResourceName is the name identifying various resources
+                        in a ResourceList.
+                      type: string
+                    used:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - fits
+                  - hard
+                  - headroom
+                  - quota
+                  - required
+                  - reserved
+                  - resource
+                  - used
+                  type: object
+                type: array
+              reason:
+                description: Reason is a human-readable explanation of the decision.
+                type: string
+              required:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: Required is the peak additional demand of this release.
+                type: object
+              reservation:
+                description: |-
+                  Reservation is a logical (bookkeeping-only) claim on namespace quota.
+                  It does not prevent unmanaged workloads from consuming quota.
+                properties:
+                  reservedAt:
+                    format: date-time
+                    type: string
+                  resources:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Resources is the outstanding reserved amount (peak demand minus what
+                      the release's own pods already consume).
+                    type: object
+                type: object
+              targetUID:
+                description: TargetUID is the resolved UID of the target workload.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

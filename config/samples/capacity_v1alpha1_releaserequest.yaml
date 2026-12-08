@@ -1,0 +1,12 @@
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: ReleaseRequest
+metadata:
+  name: podinfo-6-7-1
+  namespace: default
+spec:
+  target:
+    name: podinfo
+  baseline:
+    name: podinfo-primary
+  revision: "6.7.1"
+  strategy: BlueGreen

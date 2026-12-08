@@ -1,0 +1,5 @@
+## Append samples of your project ##
+resources:
+- capacity_v1alpha1_capacitypolicy.yaml
+- capacity_v1alpha1_releaserequest.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

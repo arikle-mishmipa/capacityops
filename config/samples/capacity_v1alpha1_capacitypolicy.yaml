@@ -1,0 +1,14 @@
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: CapacityPolicy
+metadata:
+  name: default
+spec:
+  namespaceSelector:
+    matchLabels:
+      capacityops.io/governed: "true"
+  mode: audit
+  hpaHeadroom:
+    mode: MaxReplicas
+  maxConcurrentRollouts: 1
+  queueTimeout: 1h
+  approvalTTL: 10m
