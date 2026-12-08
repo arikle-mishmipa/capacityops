@@ -33,7 +33,7 @@ Last updated: 2026-12-09 · Current phase: **Phase 0 complete; awaiting approval
 | 2026-12-09 | `make manifests generate fmt vet build` | ✅ pass |
 | 2026-12-09 | `make test` (envtest, k8s 1.37 API server) | ✅ 7/7 specs pass (scaffold reconcile, CapacityPolicy defaults, nested defaults, invalid mode rejected, RR required fields, RR defaults and revision immutability, config/samples accepted by the CRDs) |
 | 2026-12-09 | `make lint` (golangci-lint v2.15.0 + logcheck) | ✅ 0 issues |
-| 2026-12-09 | CI on GitHub (lint + test workflows) | see the Commits section |
+| 2026-12-09 | GitHub Actions on a63cd18: Lint (run 48175311714), Tests (run 48175311618) | ✅ both success |
 
 Mandatory acceptance tests 1–21: **none executed yet** (they belong to Phases 2–6).
 
@@ -53,7 +53,8 @@ Mandatory acceptance tests 1–21: **none executed yet** (they belong to Phases 
 - None. Clarification: the brief's "Approval expiration" is implemented as `CapacityPolicy.spec.approvalTTL` plus `ReleaseRequest.status.approvalExpiresAt`.
 
 ## Commits
-See `git log`. Phase 0 commit: "Phase 0: scaffold operator, CRD contract and architecture".
+- `a63cd18` Phase 0: scaffold operator, CRD contract and architecture
+- (this commit) Phase 0: record CI results
 
 ## Next phase
 Phase 1: Kind lab plus reproducing the Flagger quota problem (Experiment A). Recommended model: Sonnet 5.5 (mostly scripting and measurement); use Opus for Phases 2–3.
