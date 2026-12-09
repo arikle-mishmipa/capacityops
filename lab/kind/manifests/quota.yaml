@@ -1,0 +1,14 @@
+# Experiments tighten requests.cpu; every other dimension stays generous so the
+# binding constraint is unambiguous. Each Podinfo pod requests 100m CPU.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: lab-quota
+  namespace: lab
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "8"
+    limits.memory: 8Gi
+    pods: "30"

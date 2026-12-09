@@ -1,0 +1,6 @@
+{"ts": 1796775769.1815734, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Initialized", "checksum": "578c8ff7f7"}}
+{"ts": 1796775769.1905923, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Initialized", "checksum": "578c8ff7f7", "metadata": {"eventMessage": "Halt podinfo.lab advancement waiting for approval gate", "eventType": "Warning", "timestamp": "1796775769188"}}}
+{"ts": 1796775779.2593586, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775789.1940358, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775799.1892354, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775809.2857707, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}

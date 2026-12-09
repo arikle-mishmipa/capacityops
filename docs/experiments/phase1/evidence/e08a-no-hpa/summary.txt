@@ -1,0 +1,14 @@
+peaks:
+  pod objects: 9
+  podinfo pod objects: 3
+  podinfo-primary pod objects: 6
+  quota pods: 9
+  quota requests.cpu (m): 900
+hook calls (hook, http code): count
+  confirm-promotion 200: 2
+  confirm-rollout 200: 1
+  event 200: 15
+  post-rollout 200: 1
+  pre-rollout 200: 1
+  rollback 403: 4
+  rollout 200: 3

@@ -1,0 +1,57 @@
+{"ts": 1796774909.2700534, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Initialized", "checksum": "578c8ff7f7"}}
+{"ts": 1796774909.293768, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Initialized", "checksum": "578c8ff7f7", "metadata": {"eventMessage": "Halt podinfo.lab advancement waiting for approval gate", "eventType": "Warning", "timestamp": "1796774909290"}}}
+{"ts": 1796774919.254603, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774929.2530053, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774939.2602427, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774949.174645, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774959.1846352, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774969.1854525, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774979.2580802, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774989.2878647, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796774999.2600436, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775009.199735, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775019.2665946, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775029.262863, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775039.2689776, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775049.1901429, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775059.1917605, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775069.2992623, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775079.1962821, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775089.372088, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775099.213802, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775109.194642, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775119.1975853, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775129.1824248, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775139.2687654, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775149.196458, "hook": "confirm-rollout", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775159.189365, "hook": "confirm-rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7"}}
+{"ts": 1796775159.1948316, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Waiting", "checksum": "578c8ff7f7", "metadata": {"eventMessage": "Confirm-rollout check gate passed", "eventType": "Normal", "timestamp": "1796775159192"}}}
+{"ts": 1796775159.1971953, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "578c8ff7f7", "metadata": {"eventMessage": "New revision detected! Scaling up podinfo.lab", "eventType": "Normal", "timestamp": "1796775159195"}}}
+{"ts": 1796775169.262648, "hook": "rollback", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775169.2671854, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Rollback hook abort not signaling a rollback", "eventType": "Normal", "timestamp": "1796775169264"}}}
+{"ts": 1796775169.2705941, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Starting canary analysis for podinfo.lab", "eventType": "Normal", "timestamp": "1796775169268"}}}
+{"ts": 1796775169.2737737, "hook": "pre-rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775169.2763684, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Pre-rollout check pre passed", "eventType": "Normal", "timestamp": "1796775169274"}}}
+{"ts": 1796775169.287948, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Advance podinfo.lab canary iteration 1/3", "eventType": "Normal", "timestamp": "1796775169285"}}}
+{"ts": 1796775179.1899, "hook": "rollback", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775179.1969357, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Rollback hook abort not signaling a rollback", "eventType": "Normal", "timestamp": "1796775179190"}}}
+{"ts": 1796775179.255988, "hook": "rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775179.2653472, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Advance podinfo.lab canary iteration 2/3", "eventType": "Normal", "timestamp": "1796775179263"}}}
+{"ts": 1796775189.2809303, "hook": "rollback", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775189.2854435, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Rollback hook abort not signaling a rollback", "eventType": "Normal", "timestamp": "1796775189282"}}}
+{"ts": 1796775189.287616, "hook": "rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775189.2991765, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Advance podinfo.lab canary iteration 3/3", "eventType": "Normal", "timestamp": "1796775189297"}}}
+{"ts": 1796775199.1937284, "hook": "rollback", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775199.1962376, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Rollback hook abort not signaling a rollback", "eventType": "Normal", "timestamp": "1796775199194"}}}
+{"ts": 1796775199.1982129, "hook": "rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775199.2001462, "hook": "confirm-promotion", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775199.2553127, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Confirm-promotion check promote passed", "eventType": "Normal", "timestamp": "1796775199200"}}}
+{"ts": 1796775209.2957532, "hook": "rollback", "code": 403, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775209.2980413, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Rollback hook abort not signaling a rollback", "eventType": "Normal", "timestamp": "1796775209296"}}}
+{"ts": 1796775209.2994587, "hook": "rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775209.3008668, "hook": "confirm-promotion", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775209.3553514, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Confirm-promotion check promote passed", "eventType": "Normal", "timestamp": "1796775209301"}}}
+{"ts": 1796775209.3576298, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Progressing", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Copying podinfo.lab template spec to podinfo-primary.lab", "eventType": "Normal", "timestamp": "1796775209355"}}}
+{"ts": 1796775229.216007, "hook": "post-rollout", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Succeeded", "checksum": "6d8fc9b66c"}}
+{"ts": 1796775229.219771, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Succeeded", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Post-rollout check post passed", "eventType": "Normal", "timestamp": "1796775229217"}}}
+{"ts": 1796775229.2216847, "hook": "event", "code": 200, "body": {"name": "podinfo", "namespace": "lab", "phase": "Succeeded", "checksum": "6d8fc9b66c", "metadata": {"eventMessage": "Promotion completed! Scaling down podinfo.lab", "eventType": "Normal", "timestamp": "1796775229220"}}}

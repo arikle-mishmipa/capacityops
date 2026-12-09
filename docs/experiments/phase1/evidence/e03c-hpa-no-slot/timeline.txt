@@ -1,0 +1,115 @@
+00:04:39 T+    0.0  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:04:39 T+    0.0  DEPLOY podinfo-primary: spec=2 replicas=2 updated=2 ready=2 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:04:39 T+    0.0  QUOTA  used requests.cpu=200m/400m pods=2
+00:04:39 T+    0.0  HPA    podinfo: current=None desired=0 min=2 max=4
+00:04:39 T+    0.0  HPA    podinfo-primary: current=2 desired=2 min=2 max=4
+00:04:39 T+    0.0  CANARY phase=Initialized iterations=0 failedChecks=0 lastAppliedSpec=64d69d74b5 lastPromotedSpec=64d69d74b5
+00:04:39 T+    0.0  PODS   podinfo: none
+00:04:39 T+    0.0  PODS   podinfo-primary: Running[rev-a,100m]=1
+00:04:39 T+    0.0  PODS   podinfo-primary: Running[rev-a,100m]=2
+00:04:39 T+    0.0  EVENT  Warning Unhealthy Pod/podinfo-85786b5d67-pdblt: Readiness probe failed: HTTP probe failed with statuscode: 503
+00:04:39 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-85786b5d67: Created pod: podinfo-85786b5d67-qdfdv
+00:04:39 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-85786b5d67: Created pod: podinfo-85786b5d67-pdblt
+00:04:39 T+    0.0  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-85786b5d67: Deleted pod: podinfo-85786b5d67-pdblt
+00:04:39 T+    0.0  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-85786b5d67: Deleted pod: podinfo-85786b5d67-qdfdv
+00:04:39 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-6b75597dd7: Created pod: podinfo-primary-6b75597dd7-l7c2b
+00:04:39 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-6b75597dd7: Created pod: podinfo-primary-6b75597dd7-rnq5n
+00:04:39 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo-primary: Scaled up replica set podinfo-primary-6b75597dd7 from 0 to 2
+00:04:39 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled up replica set podinfo-85786b5d67 from 0 to 2
+00:04:39 T+    0.0  EVENT  Normal Synced Canary/podinfo: all the metrics providers are available!
+00:04:39 T+    0.0  EVENT  Warning Synced Canary/podinfo: podinfo-primary.lab not ready: waiting for rollout to finish: observed deployment generation less than desired generation
+00:04:39 T+    0.0  EVENT  Warning FailedGetResourceMetric HorizontalPodAutoscaler/podinfo: failed to get cpu utilization: unable to get metrics for resource cpu: no metrics returned from resource metrics API
+00:04:39 T+    0.0  EVENT  Warning FailedComputeMetricsReplicas HorizontalPodAutoscaler/podinfo: invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource metric value: failed to get cpu utilization: unable to get metrics for resource cpu: no metrics returned from resource metrics API
+00:04:39 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled down replica set podinfo-85786b5d67 from 2 to 0
+00:04:39 T+    0.0  EVENT  Normal Synced Canary/podinfo: Initialization done! podinfo.lab
+00:04:42 T+    2.9  == observation started: e03c-hpa-no-slot (quota used requests.cpu=200m)
+00:04:42 T+    2.9  == applied new revision rev-b
+00:04:42 T+    3.0  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetCreated
+00:04:42 T+    3.0  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:04:49 T+   10.3  HOOK   confirm-rollout -> 200 phase=Initialized checksum=578c8ff7f7
+00:04:49 T+   10.3  EVENT  Normal Synced Canary/podinfo: Confirm-rollout check gate passed
+00:04:49 T+   10.3  EVENT  Normal Synced Canary/podinfo: New revision detected! Scaling up podinfo.lab
+00:04:49 T+   10.3  DEPLOY podinfo: spec=2 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:04:49 T+   10.3  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled up replica set podinfo-5b5b8d8cb8 from 0 to 2
+00:04:49 T+   10.3  CANARY phase=Progressing iterations=0 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+00:04:49 T+   10.3  DEPLOY podinfo: spec=2 replicas=0 updated=0 ready=0 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+00:04:49 T+   10.3  QUOTA  used requests.cpu=300m/400m pods=3
+00:04:49 T+   10.3  PODS   podinfo: Pending[rev-b,100m]=1
+00:04:49 T+   10.3  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-5b5b8d8cb8: Created pod: podinfo-5b5b8d8cb8-lj8bp
+00:04:49 T+   10.3  QUOTA  used requests.cpu=400m/400m pods=4
+00:04:49 T+   10.3  PODS   podinfo: Pending[rev-b,100m]=2
+00:04:49 T+   10.3  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-5b5b8d8cb8: Created pod: podinfo-5b5b8d8cb8-zhtgp
+00:04:49 T+   10.3  DEPLOY podinfo: spec=2 replicas=2 updated=2 ready=0 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+00:04:50 T+   10.9  == canary phase=Progressing
+00:04:50 T+   10.9  == green replicas: 2
+00:04:50 T+   11.4  PODS   podinfo: Pending[rev-b,100m]=1 Running[rev-b,100m]=1
+00:04:50 T+   11.5  PODS   podinfo: Running[rev-b,100m]=2
+00:04:50 T+   11.5  DEPLOY podinfo: spec=2 replicas=2 updated=2 ready=1 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+00:04:50 T+   11.5  DEPLOY podinfo: spec=2 replicas=2 updated=2 ready=2 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:04:51 T+   11.9  == CPU load started on production pods
+00:04:51 T+   11.9  == observing for 180s
+00:04:59 T+   20.1  HOOK   rollback -> 403 phase=Progressing checksum=d55747d47
+00:04:59 T+   20.1  HOOK   pre-rollout -> 200 phase=Progressing checksum=d55747d47
+00:04:59 T+   20.1  EVENT  Normal Synced Canary/podinfo: Rollback hook abort not signaling a rollback
+00:04:59 T+   20.1  EVENT  Normal Synced Canary/podinfo: Starting canary analysis for podinfo.lab
+00:04:59 T+   20.2  EVENT  Normal Synced Canary/podinfo: Pre-rollout check pre passed
+00:04:59 T+   20.2  EVENT  Normal Synced Canary/podinfo: Advance podinfo.lab canary iteration 1/60
+00:04:59 T+   20.2  CANARY phase=Progressing iterations=1 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+00:05:01 T+   22.6  HPA    podinfo: current=2 desired=0 min=2 max=4
+00:05:09 T+   30.1  HOOK   rollback -> 403 phase=Progressing checksum=d55747d47
+00:05:09 T+   30.2  HOOK   rollout -> 200 phase=Progressing checksum=d55747d47
+00:05:09 T+   30.2  CANARY phase=Progressing iterations=2 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+00:05:09 T+   30.3  EVENT  Normal Synced Canary/podinfo: Advance podinfo.lab canary iteration 2/60
+00:05:16 T+   37.6  EVENT  Warning FailedGetResourceMetric HorizontalPodAutoscaler/podinfo: failed to get cpu utilization: did not receive metrics for targeted pods (pods might be unready)
+00:05:19 T+   40.1  HOOK   rollback -> 403 phase=Progressing checksum=d55747d47
+00:05:19 T+   40.1  HOOK   rollout -> 200 phase=Progressing checksum=d55747d47
+00:05:19 T+   40.1  CANARY phase=Progressing iterations=3 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+00:05:19 T+   40.1  EVENT  Normal Synced Canary/podinfo: (combined from similar events): Advance podinfo.lab canary iteration 3/60
+00:05:19 T+   40.3  EVENT  Normal SuccessfulRescale HorizontalPodAutoscaler/podinfo-primary: New size: 4; reason: cpu resource utilization (percentage of request) above target
+00:05:19 T+   40.3  DEPLOY podinfo-primary: spec=4 replicas=2 updated=2 ready=2 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:05:19 T+   40.3  HPA    podinfo-primary: current=2 desired=4 min=2 max=4
+00:05:19 T+   40.3  EVENT  Normal ScalingReplicaSet Deployment/podinfo-primary: Scaled up replica set podinfo-primary-6b75597dd7 from 2 to 4
+00:05:19 T+   40.3  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-5whbt" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.3  DEPLOY podinfo-primary: spec=4 replicas=2 updated=2 ready=2 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+00:05:19 T+   40.3  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-txpwg" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.3  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-qgxdr" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.3  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-znnc4" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.4  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-8bxbt" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.5  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-rg7ld" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:19 T+   40.6  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-6wbpp" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:20 T+   41.0  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-4cvkl" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:20 T+   41.6  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: Error creating: pods "podinfo-primary-6b75597dd7-fwp2d" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:21 T+   42.9  EVENT  Warning FailedCreate ReplicaSet/podinfo-primary-6b75597dd7: (combined from similar events): Error creating: pods "podinfo-primary-6b75597dd7-svcpx" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=400m, limited: requests.cpu=400m
+00:05:31 T+   52.6  HPA    podinfo: current=2 desired=2 min=2 max=4
+00:05:34 T+   55.3  HPA    podinfo-primary: current=4 desired=4 min=2 max=4
+00:06:19 T+  100.1  EVENT  Warning Synced Canary/podinfo: Canary failed! Scaling down podinfo.lab
+00:06:19 T+  100.1  DEPLOY podinfo: spec=0 replicas=2 updated=2 ready=2 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:06:19 T+  100.1  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled down replica set podinfo-5b5b8d8cb8 from 2 to 0
+00:06:19 T+  100.1  HOOK   post-rollout -> 200 phase=Failed checksum=d55747d47
+00:06:19 T+  100.1  CANARY phase=Failed iterations=0 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+00:06:19 T+  100.1  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-5b5b8d8cb8: Deleted pod: podinfo-5b5b8d8cb8-lj8bp
+00:06:19 T+  100.2  PODS   podinfo: Running[rev-b,100m]=1 Terminating[rev-b,100m]=1
+00:06:19 T+  100.2  PODS   podinfo: Terminating[rev-b,100m]=2
+00:06:19 T+  100.2  EVENT  Normal Synced Canary/podinfo: (combined from similar events): Post-rollout check post passed
+00:06:19 T+  100.2  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-5b5b8d8cb8: Deleted pod: podinfo-5b5b8d8cb8-zhtgp
+00:06:19 T+  100.2  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:06:20 T+  101.4  EVENT  Warning Unhealthy Pod/podinfo-5b5b8d8cb8-lj8bp: Readiness probe failed: HTTP probe failed with statuscode: 503
+00:06:22 T+  103.4  QUOTA  used requests.cpu=300m/400m pods=3
+00:06:22 T+  103.4  QUOTA  used requests.cpu=200m/400m pods=2
+00:06:22 T+  103.7  PODS   podinfo: Terminating[rev-b,100m]=1
+00:06:22 T+  103.7  PODS   podinfo: none
+00:06:31 T+  112.7  HPA    podinfo: current=None desired=0 min=2 max=4
+00:06:41 T+  122.3  QUOTA  used requests.cpu=300m/400m pods=3
+00:06:41 T+  122.3  PODS   podinfo-primary: Pending[rev-a,100m]=1 Running[rev-a,100m]=2
+00:06:41 T+  122.3  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-6b75597dd7: Created pod: podinfo-primary-6b75597dd7-7x5rn
+00:06:41 T+  122.3  QUOTA  used requests.cpu=400m/400m pods=4
+00:06:41 T+  122.3  PODS   podinfo-primary: Pending[rev-a,100m]=2 Running[rev-a,100m]=2
+00:06:41 T+  122.3  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-6b75597dd7: Created pod: podinfo-primary-6b75597dd7-gks4n
+00:06:41 T+  122.3  DEPLOY podinfo-primary: spec=4 replicas=4 updated=4 ready=2 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+00:06:42 T+  123.8  PODS   podinfo-primary: Pending[rev-a,100m]=1 Running[rev-a,100m]=3
+00:06:42 T+  123.8  PODS   podinfo-primary: Running[rev-a,100m]=4
+00:06:42 T+  123.8  DEPLOY podinfo-primary: spec=4 replicas=4 updated=4 ready=3 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:06:42 T+  123.8  DEPLOY podinfo-primary: spec=4 replicas=4 updated=4 ready=4 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+00:07:51 T+  191.9  == production: desired=4 ready=4
+00:07:51 T+  191.9  == canary: phase=Failed iterations=0
+00:07:51 T+  191.9  == observation finished (phase=Failed, quota used requests.cpu=400m)

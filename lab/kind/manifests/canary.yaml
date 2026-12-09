@@ -1,0 +1,26 @@
+# Flagger Blue/Green on the plain Kubernetes provider: no mesh, no metrics, analysis
+# is webhook-only. Every hook points at the lab recorder so payloads are captured.
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata:
+  name: podinfo
+  namespace: lab
+spec:
+  provider: kubernetes
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
+  # autoscalerRef
+  progressDeadlineSeconds: __CANARY_PD__
+  service:
+    port: 9898
+  analysis:
+    interval: 10s
+    threshold: 2
+    iterations: __ITERATIONS__
+    webhooks:
+      - {name: gate, type: confirm-rollout, url: http://hookrec.lab-tools/confirm-rollout}
+      - {name: pre, type: pre-rollout, url: http://hookrec.lab-tools/pre-rollout}
+      - {name: check, type: rollout, url: http://hookrec.lab-tools/rollout}
+      - {name: promote, type: confirm-promotion, url: http://hookrec.lab-tools/confirm-promotion}
+      - {name: post, type: post-rollout, url: http://hookrec.lab-tools/post-rollout}
+      - {name: abort, type: rollback, url: http://hookrec.lab-tools/rollback}
+      - {name: events, type: event, url: http://hookrec.lab-tools/event}

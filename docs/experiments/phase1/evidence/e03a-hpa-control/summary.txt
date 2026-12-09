@@ -1,0 +1,7 @@
+peaks:
+  pod objects: 4
+  podinfo pod objects: 0
+  podinfo-primary pod objects: 4
+  quota pods: 4
+  quota requests.cpu (m): 400
+hook calls (hook, http code): count

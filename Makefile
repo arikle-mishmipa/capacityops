@@ -3,6 +3,10 @@ IMG ?= controller:latest
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
+# Safety: any target that talks to a cluster (install, deploy, run, test-e2e...)
+# only ever sees the isolated lab kubeconfig, never the user's default one.
+export KUBECONFIG := $(CURDIR)/lab/kind/out/kubeconfig
+
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
 GOBIN=$(shell go env GOPATH)/bin

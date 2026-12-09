@@ -1,0 +1,16 @@
+{"level":"info","ts":"2026-12-09T00:21:19.187Z","caller":"controller/events.go:33","msg":"Confirm-rollout check gate passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:19.190Z","caller":"controller/events.go:33","msg":"New revision detected! Scaling up podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:29.260Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:29.264Z","caller":"controller/events.go:33","msg":"Starting canary analysis for podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:29.268Z","caller":"controller/events.go:33","msg":"Pre-rollout check pre passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:29.275Z","caller":"controller/events.go:33","msg":"Advance podinfo.lab canary iteration 1/2","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:39.189Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:39.198Z","caller":"controller/events.go:33","msg":"Advance podinfo.lab canary iteration 2/2","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:49.274Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:49.283Z","caller":"controller/events.go:33","msg":"Confirm-promotion check promote passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:59.194Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:59.200Z","caller":"controller/events.go:33","msg":"Confirm-promotion check promote passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:21:59.202Z","caller":"controller/events.go:33","msg":"Copying podinfo.lab template spec to podinfo-primary.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:22:09.361Z","caller":"canary/hpa_reconciler.go:142","msg":"HorizontalPodAutoscaler v2 podinfo-primary.lab updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:22:19.208Z","caller":"controller/events.go:33","msg":"Post-rollout check post passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:22:19.213Z","caller":"controller/events.go:33","msg":"Promotion completed! Scaling down podinfo.lab","canary":"podinfo.lab"}

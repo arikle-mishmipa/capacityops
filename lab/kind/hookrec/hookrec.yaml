@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hookrec
+  namespace: lab-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: hookrec}
+  template:
+    metadata:
+      labels: {app: hookrec}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: hookrec
+          image: __PYTHON_IMAGE__
+          command: ["python", "-u", "/app/hookrec.py"]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 96Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+      volumes:
+        - name: app
+          configMap: {name: hookrec}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hookrec
+  namespace: lab-tools
+spec:
+  selector: {app: hookrec}
+  ports:
+    - {port: 80, targetPort: http}

@@ -1,0 +1,7 @@
+{"level":"info","ts":"2026-12-09T00:49:19.154Z","caller":"controller/events.go:33","msg":"Confirm-rollout check gate passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:19.156Z","caller":"controller/events.go:33","msg":"New revision detected! Scaling up podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:29.261Z","caller":"controller/events.go:33","msg":"New revision detected! Restarting analysis for podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:39.227Z","caller":"controller/events.go:45","msg":"Rollback check abort passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:39.230Z","caller":"controller/events.go:45","msg":"Rolling back podinfo.lab manual webhook invoked","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:39.232Z","caller":"controller/events.go:45","msg":"Canary failed! Scaling down podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:49:39.261Z","caller":"controller/events.go:33","msg":"Post-rollout check post passed","canary":"podinfo.lab"}

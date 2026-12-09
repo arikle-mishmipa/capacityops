@@ -1,0 +1,149 @@
+## quota
+Name:            lab-quota
+Namespace:       lab
+Resource         Used   Hard
+--------         ----   ----
+limits.cpu       600m   8
+limits.memory    384Mi  8Gi
+pods             3      30
+requests.cpu     300m   1
+requests.memory  192Mi  4Gi
+## workloads
+NAME                              READY   UP-TO-DATE   AVAILABLE   AGE     CONTAINERS   IMAGES                                                                                                        SELECTOR
+deployment.apps/podinfo           0/0     0            0           6m8s    podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo
+deployment.apps/podinfo-primary   3/3     3            3           5m57s   podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo-primary
+
+NAME                                         DESIRED   CURRENT   READY   AGE     CONTAINERS   IMAGES                                                                                                        SELECTOR
+replicaset.apps/podinfo-5b5b8d8cb8           0         0         0       5m40s   podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo,pod-template-hash=5b5b8d8cb8
+replicaset.apps/podinfo-694c4c9949           0         0         0       3m35s   podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo,pod-template-hash=694c4c9949
+replicaset.apps/podinfo-85786b5d67           0         0         0       6m8s    podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo,pod-template-hash=85786b5d67
+replicaset.apps/podinfo-primary-695c75655b   3         3         3       37s     podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo-primary,pod-template-hash=695c75655b
+replicaset.apps/podinfo-primary-7bf6bf8989   0         0         0       5m57s   podinfo      ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0   app=podinfo-primary,pod-template-hash=7bf6bf8989
+
+NAME                                   READY   STATUS    RESTARTS   AGE   IP            NODE                        NOMINATED NODE   READINESS GATES
+pod/podinfo-primary-695c75655b-bv67x   1/1     Running   0          36s   10.244.0.59   capacityops-control-plane   <none>           <none>
+pod/podinfo-primary-695c75655b-fcsdw   1/1     Running   0          35s   10.244.0.60   capacityops-control-plane   <none>           <none>
+pod/podinfo-primary-695c75655b-m42kn   1/1     Running   0          37s   10.244.0.58   capacityops-control-plane   <none>           <none>
+
+NAME                         STATUS      WEIGHT   SUSPENDED   FAILEDCHECKS   INTERVAL   MIRROR   STEPWEIGHT   STEPWEIGHTS   MAXWEIGHT   LASTTRANSITIONTIME
+canary.flagger.app/podinfo   Succeeded   0                    0              10s                                                        2026-12-09T00:13:49Z
+## events
+LAST SEEN   TYPE      REASON              OBJECT                                  MESSAGE
+6m8s        Normal    Scheduled           pod/podinfo-85786b5d67-gfsg8            Successfully assigned lab/podinfo-85786b5d67-gfsg8 to capacityops-control-plane
+6m8s        Normal    SuccessfulCreate    replicaset/podinfo-85786b5d67           Created pod: podinfo-85786b5d67-mt8fc
+6m8s        Normal    Scheduled           pod/podinfo-85786b5d67-8rpbg            Successfully assigned lab/podinfo-85786b5d67-8rpbg to capacityops-control-plane
+6m8s        Normal    ScalingReplicaSet   deployment/podinfo                      Scaled up replica set podinfo-85786b5d67 from 0 to 3
+6m8s        Normal    SuccessfulCreate    replicaset/podinfo-85786b5d67           Created pod: podinfo-85786b5d67-gfsg8
+6m8s        Normal    SuccessfulCreate    replicaset/podinfo-85786b5d67           Created pod: podinfo-85786b5d67-8rpbg
+6m8s        Normal    Scheduled           pod/podinfo-85786b5d67-mt8fc            Successfully assigned lab/podinfo-85786b5d67-mt8fc to capacityops-control-plane
+6m7s        Normal    Created             pod/podinfo-85786b5d67-mt8fc            Created container: podinfo
+6m7s        Normal    Started             pod/podinfo-85786b5d67-gfsg8            Started container podinfo
+6m7s        Normal    Created             pod/podinfo-85786b5d67-gfsg8            Created container: podinfo
+6m7s        Normal    Pulled              pod/podinfo-85786b5d67-gfsg8            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+6m7s        Warning   Unhealthy           pod/podinfo-85786b5d67-gfsg8            Readiness probe failed: Get "http://10.244.0.51:9898/readyz": dial tcp 10.244.0.51:9898: connect: connection refused
+6m7s        Normal    Pulled              pod/podinfo-85786b5d67-mt8fc            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+6m7s        Normal    Started             pod/podinfo-85786b5d67-mt8fc            Started container podinfo
+6m7s        Warning   Unhealthy           pod/podinfo-85786b5d67-8rpbg            Readiness probe failed: Get "http://10.244.0.50:9898/readyz": dial tcp 10.244.0.50:9898: connect: connection refused
+6m7s        Normal    Started             pod/podinfo-85786b5d67-8rpbg            Started container podinfo
+6m7s        Normal    Created             pod/podinfo-85786b5d67-8rpbg            Created container: podinfo
+6m7s        Normal    Pulled              pod/podinfo-85786b5d67-8rpbg            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+6m7s        Warning   Unhealthy           pod/podinfo-85786b5d67-mt8fc            Readiness probe failed: Get "http://10.244.0.49:9898/readyz": dial tcp 10.244.0.49:9898: connect: connection refused
+5m57s       Normal    Scheduled           pod/podinfo-primary-7bf6bf8989-qd96m    Successfully assigned lab/podinfo-primary-7bf6bf8989-qd96m to capacityops-control-plane
+5m57s       Normal    Pulled              pod/podinfo-primary-7bf6bf8989-qd96m    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+5m57s       Normal    SuccessfulCreate    replicaset/podinfo-primary-7bf6bf8989   Created pod: podinfo-primary-7bf6bf8989-gwg99
+5m57s       Normal    SuccessfulCreate    replicaset/podinfo-primary-7bf6bf8989   Created pod: podinfo-primary-7bf6bf8989-s4gdt
+5m57s       Normal    SuccessfulCreate    replicaset/podinfo-primary-7bf6bf8989   Created pod: podinfo-primary-7bf6bf8989-qd96m
+5m57s       Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled up replica set podinfo-primary-7bf6bf8989 from 0 to 3
+5m57s       Normal    Started             pod/podinfo-primary-7bf6bf8989-s4gdt    Started container podinfo
+5m57s       Warning   Synced              canary/podinfo                          podinfo-primary.lab not ready: waiting for rollout to finish: observed deployment generation less than desired generation
+5m57s       Normal    Scheduled           pod/podinfo-primary-7bf6bf8989-gwg99    Successfully assigned lab/podinfo-primary-7bf6bf8989-gwg99 to capacityops-control-plane
+5m57s       Normal    Pulled              pod/podinfo-primary-7bf6bf8989-gwg99    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+5m57s       Normal    Created             pod/podinfo-primary-7bf6bf8989-gwg99    Created container: podinfo
+5m57s       Normal    Started             pod/podinfo-primary-7bf6bf8989-gwg99    Started container podinfo
+5m57s       Normal    Created             pod/podinfo-primary-7bf6bf8989-s4gdt    Created container: podinfo
+5m57s       Normal    Pulled              pod/podinfo-primary-7bf6bf8989-s4gdt    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+5m57s       Normal    Scheduled           pod/podinfo-primary-7bf6bf8989-s4gdt    Successfully assigned lab/podinfo-primary-7bf6bf8989-s4gdt to capacityops-control-plane
+5m57s       Normal    Started             pod/podinfo-primary-7bf6bf8989-qd96m    Started container podinfo
+5m57s       Normal    Created             pod/podinfo-primary-7bf6bf8989-qd96m    Created container: podinfo
+5m47s       Normal    SuccessfulDelete    replicaset/podinfo-85786b5d67           Deleted pod: podinfo-85786b5d67-gfsg8
+5m47s       Normal    Killing             pod/podinfo-85786b5d67-8rpbg            Stopping container podinfo
+5m47s       Normal    Killing             pod/podinfo-85786b5d67-gfsg8            Stopping container podinfo
+5m47s       Normal    Synced              canary/podinfo                          all the metrics providers are available!
+5m47s       Normal    ScalingReplicaSet   deployment/podinfo                      Scaled down replica set podinfo-85786b5d67 from 3 to 0
+5m47s       Normal    SuccessfulDelete    replicaset/podinfo-85786b5d67           Deleted pod: podinfo-85786b5d67-8rpbg
+5m47s       Normal    SuccessfulDelete    replicaset/podinfo-85786b5d67           Deleted pod: podinfo-85786b5d67-mt8fc
+5m47s       Normal    Killing             pod/podinfo-85786b5d67-mt8fc            Stopping container podinfo
+5m47s       Normal    Synced              canary/podinfo                          Initialization done! podinfo.lab
+5m44s       Warning   Unhealthy           pod/podinfo-85786b5d67-8rpbg            Readiness probe failed: HTTP probe failed with statuscode: 503
+5m44s       Warning   Unhealthy           pod/podinfo-85786b5d67-gfsg8            Readiness probe failed: HTTP probe failed with statuscode: 503
+5m44s       Warning   Unhealthy           pod/podinfo-85786b5d67-mt8fc            Readiness probe failed: HTTP probe failed with statuscode: 503
+5m37s       Warning   Synced              canary/podinfo                          Halt podinfo.lab advancement waiting for approval gate
+87s         Normal    SuccessfulCreate    replicaset/podinfo-694c4c9949           Created pod: podinfo-694c4c9949-8hzvq
+87s         Normal    Started             pod/podinfo-694c4c9949-8rhnl            Started container podinfo
+87s         Normal    Synced              canary/podinfo                          New revision detected! Scaling up podinfo.lab
+87s         Normal    ScalingReplicaSet   deployment/podinfo                      Scaled up replica set podinfo-694c4c9949 from 0 to 3
+87s         Normal    SuccessfulCreate    replicaset/podinfo-694c4c9949           Created pod: podinfo-694c4c9949-8rhnl
+87s         Normal    Pulled              pod/podinfo-694c4c9949-27pm2            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+87s         Normal    Created             pod/podinfo-694c4c9949-27pm2            Created container: podinfo
+87s         Normal    Started             pod/podinfo-694c4c9949-27pm2            Started container podinfo
+87s         Warning   Unhealthy           pod/podinfo-694c4c9949-27pm2            Readiness probe failed: Get "http://10.244.0.55:9898/readyz": dial tcp 10.244.0.55:9898: connect: connection refused
+87s         Normal    Scheduled           pod/podinfo-694c4c9949-27pm2            Successfully assigned lab/podinfo-694c4c9949-27pm2 to capacityops-control-plane
+87s         Normal    Scheduled           pod/podinfo-694c4c9949-8hzvq            Successfully assigned lab/podinfo-694c4c9949-8hzvq to capacityops-control-plane
+87s         Normal    SuccessfulCreate    replicaset/podinfo-694c4c9949           Created pod: podinfo-694c4c9949-27pm2
+87s         Normal    Pulled              pod/podinfo-694c4c9949-8hzvq            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+87s         Normal    Created             pod/podinfo-694c4c9949-8hzvq            Created container: podinfo
+87s         Normal    Started             pod/podinfo-694c4c9949-8hzvq            Started container podinfo
+87s         Warning   Unhealthy           pod/podinfo-694c4c9949-8hzvq            Readiness probe failed: Get "http://10.244.0.56:9898/readyz": dial tcp 10.244.0.56:9898: connect: connection refused
+87s         Normal    Scheduled           pod/podinfo-694c4c9949-8rhnl            Successfully assigned lab/podinfo-694c4c9949-8rhnl to capacityops-control-plane
+87s         Normal    Pulled              pod/podinfo-694c4c9949-8rhnl            Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+87s         Normal    Created             pod/podinfo-694c4c9949-8rhnl            Created container: podinfo
+87s         Normal    Synced              canary/podinfo                          Confirm-rollout check gate passed
+87s         Warning   Unhealthy           pod/podinfo-694c4c9949-8rhnl            Readiness probe failed: Get "http://10.244.0.57:9898/readyz": dial tcp 10.244.0.57:9898: connect: connection refused
+77s         Normal    Synced              canary/podinfo                          Pre-rollout check pre passed
+77s         Normal    Synced              canary/podinfo                          Advance podinfo.lab canary iteration 1/3
+77s         Normal    Synced              canary/podinfo                          Starting canary analysis for podinfo.lab
+67s         Normal    Synced              canary/podinfo                          Advance podinfo.lab canary iteration 2/3
+37s         Normal    Synced              canary/podinfo                          Rollback hook abort not signaling a rollback
+37s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled up replica set podinfo-primary-695c75655b from 0 to 1
+37s         Normal    SuccessfulCreate    replicaset/podinfo-primary-695c75655b   Created pod: podinfo-primary-695c75655b-m42kn
+37s         Normal    Synced              canary/podinfo                          Confirm-promotion check promote passed
+37s         Normal    Created             pod/podinfo-primary-695c75655b-m42kn    Created container: podinfo
+37s         Normal    Pulled              pod/podinfo-primary-695c75655b-m42kn    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+37s         Normal    Scheduled           pod/podinfo-primary-695c75655b-m42kn    Successfully assigned lab/podinfo-primary-695c75655b-m42kn to capacityops-control-plane
+36s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled up replica set podinfo-primary-695c75655b from 1 to 2
+36s         Normal    SuccessfulDelete    replicaset/podinfo-primary-7bf6bf8989   Deleted pod: podinfo-primary-7bf6bf8989-qd96m
+36s         Normal    Killing             pod/podinfo-primary-7bf6bf8989-qd96m    Stopping container podinfo
+36s         Normal    Started             pod/podinfo-primary-695c75655b-m42kn    Started container podinfo
+36s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled down replica set podinfo-primary-7bf6bf8989 from 3 to 2
+36s         Normal    SuccessfulCreate    replicaset/podinfo-primary-695c75655b   Created pod: podinfo-primary-695c75655b-bv67x
+36s         Normal    Started             pod/podinfo-primary-695c75655b-bv67x    Started container podinfo
+36s         Normal    Created             pod/podinfo-primary-695c75655b-bv67x    Created container: podinfo
+36s         Normal    Pulled              pod/podinfo-primary-695c75655b-bv67x    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+36s         Normal    Scheduled           pod/podinfo-primary-695c75655b-bv67x    Successfully assigned lab/podinfo-primary-695c75655b-bv67x to capacityops-control-plane
+35s         Normal    Scheduled           pod/podinfo-primary-695c75655b-fcsdw    Successfully assigned lab/podinfo-primary-695c75655b-fcsdw to capacityops-control-plane
+35s         Normal    Started             pod/podinfo-primary-695c75655b-fcsdw    Started container podinfo
+35s         Normal    Pulled              pod/podinfo-primary-695c75655b-fcsdw    Container image "ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0" already present on machine
+35s         Normal    Created             pod/podinfo-primary-695c75655b-fcsdw    Created container: podinfo
+35s         Normal    SuccessfulDelete    replicaset/podinfo-primary-7bf6bf8989   Deleted pod: podinfo-primary-7bf6bf8989-s4gdt
+35s         Normal    Killing             pod/podinfo-primary-7bf6bf8989-s4gdt    Stopping container podinfo
+35s         Normal    SuccessfulCreate    replicaset/podinfo-primary-695c75655b   Created pod: podinfo-primary-695c75655b-fcsdw
+35s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled down replica set podinfo-primary-7bf6bf8989 from 2 to 1
+35s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled up replica set podinfo-primary-695c75655b from 2 to 3
+34s         Normal    ScalingReplicaSet   deployment/podinfo-primary              Scaled down replica set podinfo-primary-7bf6bf8989 from 1 to 0
+34s         Normal    Killing             pod/podinfo-primary-7bf6bf8989-gwg99    Stopping container podinfo
+34s         Warning   Unhealthy           pod/podinfo-primary-7bf6bf8989-qd96m    Readiness probe failed: HTTP probe failed with statuscode: 503
+34s         Warning   Unhealthy           pod/podinfo-primary-7bf6bf8989-s4gdt    Readiness probe failed: HTTP probe failed with statuscode: 503
+34s         Normal    SuccessfulDelete    replicaset/podinfo-primary-7bf6bf8989   Deleted pod: podinfo-primary-7bf6bf8989-gwg99
+32s         Warning   Unhealthy           pod/podinfo-primary-7bf6bf8989-gwg99    Readiness probe failed: HTTP probe failed with statuscode: 503
+32s         Warning   Unhealthy           pod/podinfo-primary-7bf6bf8989-s4gdt    Readiness probe failed: Get "http://10.244.0.54:9898/readyz": dial tcp 10.244.0.54:9898: connect: connection refused
+17s         Normal    SuccessfulDelete    replicaset/podinfo-694c4c9949           Deleted pod: podinfo-694c4c9949-8hzvq
+17s         Normal    SuccessfulDelete    replicaset/podinfo-694c4c9949           Deleted pod: podinfo-694c4c9949-27pm2
+17s         Normal    SuccessfulDelete    replicaset/podinfo-694c4c9949           Deleted pod: podinfo-694c4c9949-8rhnl
+17s         Normal    Killing             pod/podinfo-694c4c9949-8rhnl            Stopping container podinfo
+17s         Normal    Killing             pod/podinfo-694c4c9949-8hzvq            Stopping container podinfo
+17s         Normal    Synced              canary/podinfo                          (combined from similar events): Promotion completed! Scaling down podinfo.lab
+17s         Normal    Killing             pod/podinfo-694c4c9949-27pm2            Stopping container podinfo
+17s         Normal    ScalingReplicaSet   deployment/podinfo                      Scaled down replica set podinfo-694c4c9949 from 3 to 0
+16s         Warning   Unhealthy           pod/podinfo-694c4c9949-8rhnl            Readiness probe failed: HTTP probe failed with statuscode: 503
+16s         Warning   Unhealthy           pod/podinfo-694c4c9949-8hzvq            Readiness probe failed: HTTP probe failed with statuscode: 503
+16s         Warning   Unhealthy           pod/podinfo-694c4c9949-27pm2            Readiness probe failed: HTTP probe failed with statuscode: 503

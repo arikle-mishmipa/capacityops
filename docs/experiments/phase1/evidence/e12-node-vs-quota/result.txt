@@ -1,0 +1,34 @@
+== node allocatable cpu: 10
+
+== A. namespace quota rejection (quota 100m, 3 replicas of 100m)
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/podinfo   1/3     1            1           46s
+
+NAME                                 DESIRED   CURRENT   READY   AGE
+replicaset.apps/podinfo-85786b5d67   3         1         1       46s
+
+NAME                           READY   STATUS    RESTARTS   AGE
+pod/podinfo-85786b5d67-m97zv   1/1     Running   0          46s
+REASON         OBJECT       MESSAGE
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-6qrkv" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-5mwm7" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-nqpdl" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-2cn55" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-mfclt" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-ld6jm" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-qlxlq" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-47vwr" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   Error creating: pods "podinfo-85786b5d67-x4slb" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+FailedCreate   ReplicaSet   (combined from similar events): Error creating: pods "podinfo-85786b5d67-qxgxb" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=100m, limited: requests.cpu=100m
+
+== B. insufficient node capacity (no quota, one pod requesting 64 CPU)
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/too-big   0/1     1            0           46s
+
+NAME                                 DESIRED   CURRENT   READY   AGE
+replicaset.apps/too-big-856cc96f89   1         1         0       46s
+
+NAME                           READY   STATUS    RESTARTS   AGE
+pod/too-big-856cc96f89-m4pcv   0/1     Pending   0          46s
+REASON             OBJECT   MESSAGE
+FailedScheduling   Pod      0/1 nodes are available: 1 Insufficient cpu. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.

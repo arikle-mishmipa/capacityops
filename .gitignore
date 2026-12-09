@@ -50,3 +50,6 @@ crash.log
 
 # Lab run artifacts
 lab/**/out/
+
+# Workstation-specific agent notes
+CLAUDE.local.md

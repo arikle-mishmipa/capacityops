@@ -1,0 +1,44 @@
+PASS  e01  gate checksum differs from the checksum of the release it gates
+PASS  e01  gate checksum of release 2 is release 1's checksum
+PASS  e01  two releases reach Succeeded
+PASS  e01  promotion peak 600m exceeds Green+maxSurge estimate (500m)
+PASS  e02  Green wants 3, only 2 pods created
+PASS  e02  FailedCreate: exceeded quota
+PASS  e02  fails without running any analysis
+PASS  e02  quota returns to 300m
+PASS  e03  control: production scales to 4
+PASS  e03  one slot: production stuck at 3 of 4
+PASS  e03  one slot: rollout frozen in Progressing
+PASS  e03  no slot: Flagger fails the rollout
+PASS  e03  no slot: production reaches 4 only after rollback
+PASS  e04  gate retried for more than 3x progressDeadline
+PASS  e04  Green stays at 0 while gated
+PASS  e04  checksum unchanged although revision changed while gated
+PASS  e04  succeeds after quota restore and HTTP 200
+PASS  e07  confirm-rollout not called again for the new revision
+PASS  e07  unapproved 300m Green pods are created
+PASS  e07  promotion then stalls on quota
+PASS  e08  no HPA: Green = live production replicas (3)
+PASS  e08  HPA minReplicas=1: Green = 1 while production = 3
+PASS  e08  manifest with replicas creates Green pods before the gate is asked
+PASS  e08  and they stay while the gate refuses
+PASS  e09  failed checks roll back to Failed
+PASS  e09  quota returns to 200m
+PASS  e09  after a Failed release the gate checksum is not the previous one
+PASS  e10  default strategy: promotion fails when only Green fits
+PASS  e10  default strategy: Green keeps running after Failed
+PASS  e10  maxUnavailable=0: promotion fails when only Green fits
+PASS  e10  maxUnavailable=0: Green keeps running after Failed
+PASS  e10  maxSurge=100%: peak = baseline + Green + all new pods (600m)
+PASS  e11  unreachable webhook holds the rollout with Green at 0
+PASS  e11  resumes once reachable
+PASS  e12  quota rejection is FailedCreate
+PASS  e12  node shortage is a Pending pod with FailedScheduling
+PASS  e13  target HPA grows Green from 1 to 4 during analysis
+PASS  e14  rollback hook aborts an unapproved in-flight revision
+PASS  e14  and Green is removed, quota back to 200m
+PASS  e14  refused confirm-promotion holds in WaitingPromotion
+PASS  e14  no new production pod is attempted while held
+PASS  e14  succeeds once quota and approval allow
+
+42/42 findings reproduced

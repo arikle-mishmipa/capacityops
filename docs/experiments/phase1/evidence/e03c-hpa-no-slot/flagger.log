@@ -1,0 +1,18 @@
+{"level":"info","ts":"2026-12-09T00:04:49.356Z","caller":"controller/events.go:33","msg":"Confirm-rollout check gate passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:04:49.361Z","caller":"controller/events.go:33","msg":"New revision detected! Scaling up podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:04:59.188Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:04:59.190Z","caller":"controller/events.go:33","msg":"Starting canary analysis for podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:04:59.193Z","caller":"controller/events.go:33","msg":"Pre-rollout check pre passed","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:04:59.255Z","caller":"controller/events.go:33","msg":"Advance podinfo.lab canary iteration 1/60","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:09.179Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:09.348Z","caller":"controller/events.go:33","msg":"Advance podinfo.lab canary iteration 2/60","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:19.183Z","caller":"controller/events.go:33","msg":"Rollback hook abort not signaling a rollback","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:19.193Z","caller":"controller/events.go:33","msg":"Advance podinfo.lab canary iteration 3/60","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:29.168Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:39.169Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:49.177Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:05:59.175Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:06:09.163Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:06:19.173Z","caller":"controller/events.go:45","msg":"podinfo-primary.lab not ready: waiting for rollout to finish: 2 out of 4 new replicas have been updated","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:06:19.178Z","caller":"controller/events.go:45","msg":"Canary failed! Scaling down podinfo.lab","canary":"podinfo.lab"}
+{"level":"info","ts":"2026-12-09T00:06:19.203Z","caller":"controller/events.go:33","msg":"Post-rollout check post passed","canary":"podinfo.lab"}

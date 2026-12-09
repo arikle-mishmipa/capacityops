@@ -1,0 +1,1 @@
+{"level":"info","ts":"2026-12-09T00:22:49.188Z","caller":"controller/events.go:45","msg":"Halt podinfo.lab advancement waiting for approval gate","canary":"podinfo.lab"}

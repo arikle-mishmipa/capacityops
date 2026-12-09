@@ -1,6 +1,6 @@
 # CLAUDE.md: context for AI agents working on CapacityOps
 
-Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, results, next step) and [docs/architecture.md](docs/architecture.md) (formulas, lifecycle, Flagger contract, decisions D1–D7). Do not repeat research recorded there.
+Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, results, next step) and [docs/architecture.md](docs/architecture.md) (formulas, lifecycle, Flagger contract, decisions D1–D9, risks R1–R9). Measured Flagger behaviour is in [docs/experiments/phase1](docs/experiments/phase1/README.md); several Phase 0 assumptions were wrong, so trust the measurements. Do not repeat research recorded there.
 
 ## Working rules (from the project brief)
 - Execute **one approved phase at a time**, then STOP and report. Phases are listed in PROJECT_STATUS.md.
@@ -11,10 +11,12 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 - Out of scope: AI, Grafana, Prometheus install, Istio, Argo Rollouts, Karpenter, Kueue, quota auto-modification, cloud quota APIs, custom scheduler, eviction.
 
 ## Environment safety (IMPORTANT)
-- The workstation kubeconfig contains **corporate and production GKE contexts**, and the *current* context is a GKE lab. **Always** pass `--context kind-capacityops` (kubectl) or `--kube-context kind-capacityops` (helm). Never rely on the current context, and never run `kubectl config use-context`.
-- Unrelated Kind clusters exist (`kind`, `flux-demo`). Do not delete or modify them. The lab cluster name is `capacityops`.
-- Global git identity belongs to a different account. This repo uses a **repo-local** identity: `arikle-mishmipa <353829476+arikle-mishmipa@users.noreply.github.com>`. `gh` has two accounts; `arikle-mishmipa` must be active (`gh auth status`).
-- Mac arm64, 16 GB RAM, Docker Desktop with 8 GB and 10 CPUs. Keep Kind to one node and stop the lab cluster when it is idle.
+- Treat the machine's default kubeconfig as off limits. Never read it, write it or change the current context.
+- The lab uses its own kubeconfig, `lab/kind/out/kubeconfig`. **Every** kubectl and helm command must pass it and the context explicitly (`--context kind-capacityops` / `--kube-context kind-capacityops`). Use the `k()` / `h()` helpers in `lab/kind/lib.sh`.
+- The Makefile exports `KUBECONFIG` to the lab kubeconfig for the same reason. Keep that line.
+- Only the Kind cluster `capacityops` may be created, changed or deleted. Leave every other cluster alone.
+- This repository is public: never commit context names, account details, credentials or infrastructure details. Workstation-specific notes belong in `CLAUDE.local.md` (git-ignored).
+- Mac arm64, 16 GB RAM. Keep Kind to one node and stop or delete the lab cluster when it is idle.
 
 ## Toolchain (pinned)
 | Tool | Version | Notes |
@@ -31,6 +33,8 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 | Flagger (target) | v1.45.0 (chart 1.45.0, `meshProvider=kubernetes`) | install separately, lab only |
 
 ## Layout
+(Lab: `lab/kind` holds the reproducible Flagger experiments, see its README.)
+
 `api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` serialized admission · `internal/controller` reconcilers · `internal/integrations/flagger` webhook adapter · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration · `docs/`.
 
 ## Commands

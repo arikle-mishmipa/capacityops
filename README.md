@@ -1,6 +1,6 @@
 # CapacityOps
 
-> **Status: early development (Phase 0 of 8).** The CRD contract and architecture are defined. The controller, capacity engine, Flagger adapter and Helm chart are **not implemented yet**. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works today and what has been tested.
+> **Status: early development (Phase 1 of 8 complete).** The CRD contract, architecture and a reproducible lab that measures the problem exist. The controller, capacity engine, Flagger adapter and Helm chart are **not implemented yet**, so CapacityOps cannot protect a cluster today. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works today and what has been tested.
 
 CapacityOps is a lightweight Kubernetes operator that stops progressive-delivery rollouts from **starting** when the namespace `ResourceQuota` cannot hold them. It also protects the capacity that existing production workloads need to scale out.
 
@@ -13,7 +13,20 @@ A Blue/Green rollout briefly runs two copies of an application. Under a namespac
 
 **PriorityClass and Cluster Autoscaler don't solve this.** Quota is enforced at API admission, before scheduling. Extra nodes never admit a pod that exceeds quota, and preemption only re-orders pods that were already admitted.
 
-## How it works (design)
+## The problem, measured
+
+Flagger 1.45.0 Blue/Green **without** CapacityOps, on Kind ([full results and evidence](docs/experiments/phase1/README.md)):
+
+| Situation | What happened |
+|---|---|
+| Quota fits only part of Green | 2 of 3 Green pods created, quota full, rollout `Failed` after the 60s progress deadline |
+| Green leaves 1 pod free, production HPA wants 2 more | production **stuck at 3 of 4** and the rollout **frozen**: a deadlock |
+| Green leaves nothing free | production scale-up delayed from 2s to 84s |
+| Green fits, promotion does not | rollout `Failed`, **Green keeps running**, production can be left half-updated |
+
+A refusing `confirm-rollout` webhook held Green at zero for 240s with no rollback, and the rollout succeeded once approved. That is the hook CapacityOps will use. After-CapacityOps results do not exist yet.
+
+## How it works (design, not implemented)
 
 ```mermaid
 sequenceDiagram
@@ -21,9 +34,9 @@ sequenceDiagram
   participant C as CapacityOps
   participant K as Kubernetes API
   F->>C: confirm-rollout (name, namespace, checksum)
-  C->>K: create/get ReleaseRequest (idempotent per revision)
+  C->>K: hash the target pod template = revision<br/>create/get ReleaseRequest
   C->>K: read ResourceQuota, LimitRange, Deployments, Pods, HPAs
-  C->>C: peak demand = Green + promotion surge,<br/>plus HPA headroom and other reservations
+  C->>C: peak demand = Green + new production pods,<br/>plus HPA headroom and other reservations
   alt fits
     C->>K: persist Approved + logical reservation
     C-->>F: 200, Flagger scales Green
@@ -47,7 +60,23 @@ The full design, calculation formulas and decisions are in [docs/architecture.md
 | Capacity engine (sidecars, init, overhead, LimitRange, multiple quotas) | 🛠 planned (Phase 2) |
 | Release lifecycle, queue, reservations, Flagger adapter | 🛠 planned (Phase 3) |
 | Helm chart, multi-arch image, CI | 🛠 planned (Phase 5) |
-| Kind experiments and GKE validation with measured results | 🛠 planned (Phases 1, 6, 7) |
+| Kind lab and measurements of Flagger **without** CapacityOps | ✅ implemented and run (Phase 1) |
+| Experiments **with** CapacityOps, GKE validation | 🛠 planned (Phases 6, 7) |
+
+## Requirements for managed workloads (from Phase 1)
+
+- Omit `spec.replicas` from the Canary target manifest. Re-applying it creates Green pods without asking the gate.
+- A revision pushed while a rollout is `Progressing` is not gated again by Flagger.
+
+## Reproduce the experiments
+
+```bash
+./lab/kind/up.sh        # disposable Kind cluster with its own kubeconfig
+./lab/kind/run-all.sh   # about 60 minutes, then checks every finding
+./lab/kind/down.sh      # remove everything
+```
+
+Single experiments and details: [lab/kind](lab/kind/README.md).
 
 ## Development
 

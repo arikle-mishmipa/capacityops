@@ -1,0 +1,80 @@
+23:53:33 T+    0.0  QUOTA  used requests.cpu=300m/500m pods=3
+23:53:33 T+    0.0  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:53:33 T+    0.0  DEPLOY podinfo-primary: spec=3 replicas=3 updated=3 ready=3 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:53:33 T+    0.0  PODS   podinfo: none
+23:53:33 T+    0.0  PODS   podinfo-primary: Running[rev-a,100m]=1
+23:53:33 T+    0.0  PODS   podinfo-primary: Running[rev-a,100m]=2
+23:53:33 T+    0.0  PODS   podinfo-primary: Running[rev-a,100m]=3
+23:53:33 T+    0.0  EVENT  Warning Unhealthy Pod/podinfo-85786b5d67-d4gvj: Readiness probe failed: HTTP probe failed with statuscode: 503
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-85786b5d67: Created pod: podinfo-85786b5d67-l4f42
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-85786b5d67: Created pod: podinfo-85786b5d67-g9kgh
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-85786b5d67: Created pod: podinfo-85786b5d67-d4gvj
+23:53:33 T+    0.0  CANARY phase=Initialized iterations=0 failedChecks=0 lastAppliedSpec=64d69d74b5 lastPromotedSpec=64d69d74b5
+23:53:33 T+    0.0  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-85786b5d67: Deleted pod: podinfo-85786b5d67-l4f42
+23:53:33 T+    0.0  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-85786b5d67: Deleted pod: podinfo-85786b5d67-d4gvj
+23:53:33 T+    0.0  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-85786b5d67: Deleted pod: podinfo-85786b5d67-g9kgh
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-7bd6cf865: Created pod: podinfo-primary-7bd6cf865-bxs7l
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-7bd6cf865: Created pod: podinfo-primary-7bd6cf865-7wc24
+23:53:33 T+    0.0  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-primary-7bd6cf865: Created pod: podinfo-primary-7bd6cf865-qnwwd
+23:53:33 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo-primary: Scaled up replica set podinfo-primary-7bd6cf865 from 0 to 3
+23:53:33 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled up replica set podinfo-85786b5d67 from 0 to 3
+23:53:33 T+    0.0  EVENT  Normal Synced Canary/podinfo: all the metrics providers are available!
+23:53:33 T+    0.0  EVENT  Warning Synced Canary/podinfo: podinfo-primary.lab not ready: waiting for rollout to finish: observed deployment generation less than desired generation
+23:53:33 T+    0.0  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled down replica set podinfo-85786b5d67 from 3 to 0
+23:53:33 T+    0.0  EVENT  Normal Synced Canary/podinfo: Initialization done! podinfo.lab
+23:53:36 T+    2.3  == observation started: e02-partial-green (quota used requests.cpu=300m)
+23:53:36 T+    2.3  == applied new revision rev-b
+23:53:36 T+    3.1  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetCreated
+23:53:36 T+    3.1  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:53:39 T+    5.6  HOOK   confirm-rollout -> 200 phase=Initialized checksum=578c8ff7f7
+23:53:39 T+    5.6  EVENT  Normal Synced Canary/podinfo: Confirm-rollout check gate passed
+23:53:39 T+    5.6  EVENT  Normal Synced Canary/podinfo: New revision detected! Scaling up podinfo.lab
+23:53:39 T+    5.6  DEPLOY podinfo: spec=3 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:53:39 T+    5.7  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled up replica set podinfo-5b5b8d8cb8 from 0 to 3
+23:53:39 T+    5.7  CANARY phase=Progressing iterations=0 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+23:53:39 T+    5.7  DEPLOY podinfo: spec=3 replicas=0 updated=0 ready=0 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+23:53:39 T+    5.7  QUOTA  used requests.cpu=400m/500m pods=4
+23:53:39 T+    5.7  PODS   podinfo: Pending[rev-b,100m]=1
+23:53:39 T+    5.7  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-5b5b8d8cb8: Created pod: podinfo-5b5b8d8cb8-24bnd
+23:53:39 T+    5.7  QUOTA  used requests.cpu=500m/500m pods=5
+23:53:39 T+    5.7  PODS   podinfo: Pending[rev-b,100m]=2
+23:53:39 T+    5.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-vxczg" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    5.7  EVENT  Normal SuccessfulCreate ReplicaSet/podinfo-5b5b8d8cb8: Created pod: podinfo-5b5b8d8cb8-46l69
+23:53:39 T+    5.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-vmxns" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    5.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-wqdvh" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    5.7  DEPLOY podinfo: spec=3 replicas=2 updated=2 ready=0 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+23:53:39 T+    5.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-7jrlx" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    5.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-t5zgv" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    5.8  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-h2t9z" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    6.0  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-8spjt" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:39 T+    6.3  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-5nmq8" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:40 T+    6.7  PODS   podinfo: Pending[rev-b,100m]=1 Running[rev-b,100m]=1
+23:53:40 T+    6.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: Error creating: pods "podinfo-5b5b8d8cb8-ptmzf" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:40 T+    6.7  PODS   podinfo: Running[rev-b,100m]=2
+23:53:40 T+    6.7  EVENT  Warning FailedCreate ReplicaSet/podinfo-5b5b8d8cb8: (combined from similar events): Error creating: pods "podinfo-5b5b8d8cb8-7xf8l" is forbidden: exceeded quota: lab-quota, requested: requests.cpu=100m, used: requests.cpu=500m, limited: requests.cpu=500m
+23:53:40 T+    6.7  DEPLOY podinfo: spec=3 replicas=2 updated=2 ready=1 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+23:53:40 T+    6.7  DEPLOY podinfo: spec=3 replicas=2 updated=2 ready=2 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+23:53:41 T+    7.3  == canary phase=Progressing
+23:53:49 T+   15.5  EVENT  Warning Synced Canary/podinfo: canary deployment podinfo.lab not ready: waiting for rollout to finish: 2 out of 3 new replicas have been updated
+23:54:39 T+   65.5  EVENT  Warning Synced Canary/podinfo: Canary failed! Scaling down podinfo.lab
+23:54:39 T+   65.5  DEPLOY podinfo: spec=0 replicas=2 updated=2 ready=2 Available=False/MinimumReplicasUnavailable Progressing=True/NewReplicaSetAvailable
+23:54:39 T+   65.5  EVENT  Normal ScalingReplicaSet Deployment/podinfo: Scaled down replica set podinfo-5b5b8d8cb8 from 3 to 0
+23:54:39 T+   65.5  CANARY phase=Failed iterations=0 failedChecks=0 lastAppliedSpec=5754976594 lastPromotedSpec=64d69d74b5
+23:54:39 T+   65.5  DEPLOY podinfo: spec=0 replicas=2 updated=2 ready=2 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:54:39 T+   65.5  PODS   podinfo: Running[rev-b,100m]=1 Terminating[rev-b,100m]=1
+23:54:39 T+   65.5  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-5b5b8d8cb8: Deleted pod: podinfo-5b5b8d8cb8-24bnd
+23:54:39 T+   65.5  PODS   podinfo: Terminating[rev-b,100m]=2
+23:54:39 T+   65.6  EVENT  Normal SuccessfulDelete ReplicaSet/podinfo-5b5b8d8cb8: Deleted pod: podinfo-5b5b8d8cb8-46l69
+23:54:39 T+   65.6  DEPLOY podinfo: spec=0 replicas=0 updated=0 ready=0 Available=True/MinimumReplicasAvailable Progressing=True/NewReplicaSetAvailable
+23:54:39 T+   65.6  HOOK   post-rollout -> 200 phase=Failed checksum=d55747d47
+23:54:39 T+   65.6  EVENT  Normal Synced Canary/podinfo: Post-rollout check post passed
+23:54:40 T+   66.3  == canary phase=Failed
+23:54:40 T+   66.3  == observing for 45s
+23:54:40 T+   66.6  EVENT  Warning Unhealthy Pod/podinfo-5b5b8d8cb8-46l69: Readiness probe failed: HTTP probe failed with statuscode: 503
+23:54:42 T+   68.6  EVENT  Warning Unhealthy Pod/podinfo-5b5b8d8cb8-46l69: Readiness probe failed: Get "http://10.244.0.25:9898/readyz": dial tcp 10.244.0.25:9898: connect: connection refused
+23:54:42 T+   68.6  EVENT  Warning Unhealthy Pod/podinfo-5b5b8d8cb8-24bnd: Readiness probe failed: Get "http://10.244.0.26:9898/readyz": dial tcp 10.244.0.26:9898: connect: connection refused
+23:54:42 T+   68.8  QUOTA  used requests.cpu=400m/500m pods=4
+23:54:42 T+   68.8  QUOTA  used requests.cpu=300m/500m pods=3
+23:54:42 T+   69.0  PODS   podinfo: Terminating[rev-b,100m]=1
+23:54:42 T+   69.0  PODS   podinfo: none
+23:55:25 T+  111.3  == observation finished (phase=Failed, quota used requests.cpu=300m)
