@@ -69,7 +69,7 @@ See architecture §10 (R1–R9). Also:
 ## Commits
 - `a63cd18` Phase 0: scaffold operator, CRD contract and architecture
 - `3094768` docs: record Phase 0 CI results
-- Phase 1: see `git log`
+- `69fd79a` Phase 1: Kind lab and measurements (CI: Tests run 48200416505 and Lint run 48200416469, both success)
 
 ## Next phase
 Phase 2: capacity engine (`internal/capacity`, pure, table-tested) and the ReleaseRequest/CapacityPolicy controller for direct (non-Flagger) requests. Recommended model: Opus.
