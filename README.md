@@ -1,6 +1,6 @@
 # CapacityOps
 
-> **Status: early development (Phase 1 of 8 complete).** The CRD contract, architecture and a reproducible lab that measures the problem exist. The controller, capacity engine, Flagger adapter and Helm chart are **not implemented yet**, so CapacityOps cannot protect a cluster today. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works today and what has been tested.
+> **Status: early development (roadmap Phase B of A–G complete).** The CRD contract, a tested capacity calculation engine and a reproducible lab that measures the problem exist. Reservations, the release controller, the Flagger gate, admission enforcement and the Helm chart are **not implemented yet**, so CapacityOps **does not protect a cluster today**. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works today and what has been tested.
 
 CapacityOps is a lightweight Kubernetes operator that stops progressive-delivery rollouts from **starting** when the namespace `ResourceQuota` cannot hold them. It also protects the capacity that existing production workloads need to scale out.
 
@@ -26,7 +26,7 @@ Flagger 1.45.0 Blue/Green **without** CapacityOps, on Kind ([full results and ev
 
 A refusing `confirm-rollout` webhook held Green at zero for 240s with no rollback, and the rollout succeeded once approved. That is the hook CapacityOps will use. After-CapacityOps results do not exist yet.
 
-## How it works (design, not implemented)
+## How it works (design; only the calculation is implemented)
 
 ```mermaid
 sequenceDiagram
@@ -38,7 +38,7 @@ sequenceDiagram
   C->>K: read ResourceQuota, LimitRange, Deployments, Pods, HPAs
   C->>C: peak demand = Green + new production pods,<br/>plus HPA headroom and other reservations
   alt fits
-    C->>K: persist Approved + logical reservation
+    C->>K: write reservation to the ledger (CAS), then Approved
     C-->>F: 200, Flagger scales Green
   else does not fit (enforce mode)
     C->>K: Queued + human-readable reason
@@ -46,9 +46,11 @@ sequenceDiagram
   end
 ```
 
-- Two CRDs: `CapacityPolicy` (cluster-scoped: namespace selector, audit/enforce mode, HPA headroom, surge, concurrency, TTLs) and `ReleaseRequest` (namespaced: one per release revision).
+- Two CRDs: `CapacityPolicy` (cluster-scoped: namespace selector, audit/enforce mode, which resources to check, production HPA protection, whether promotion is reserved, concurrency, TTLs) and `ReleaseRequest` (namespaced: one per release revision, immutable after creation).
+- The engine charges pods exactly as quota admission does (sidecars, init containers, RuntimeClass overhead, LimitRange defaults, ephemeral storage, extended resources), evaluates every overlapping quota on its own, and checks every rollout stage: Green, promotion, rollback and cleanup. Anything it cannot model makes the answer `Unknown` or `Unsupported`, never `Fits`.
+- An approval means *quota admission would accept the pods*, not that the pods will be scheduled on a node.
 - Works without Flagger: submit a `ReleaseRequest` directly and wait for it to be `Approved`.
-- Audit mode (the default) only reports. Enforce mode queues releases.
+- Audit mode (the default) only reports and needs no gate webhook, so it can never hold a rollout. Enforce mode queues releases.
 
 The full design, calculation formulas and decisions are in [docs/architecture.md](docs/architecture.md).
 
@@ -57,11 +59,40 @@ The full design, calculation formulas and decisions are in [docs/architecture.md
 | Capability | Status |
 |---|---|
 | CRD schemas, defaults, validation, printer columns | ✅ implemented and envtest-tested |
-| Capacity engine (sidecars, init, overhead, LimitRange, multiple quotas) | 🛠 planned (Phase 2) |
-| Release lifecycle, queue, reservations, Flagger adapter | 🛠 planned (Phase 3) |
-| Helm chart, multi-arch image, CI | 🛠 planned (Phase 5) |
+| Capacity engine: per-pod charge, rollout stages, HPA protection modes, overlapping and scoped quotas, structured decisions, release identity | ✅ implemented (Phase B); unit-tested and compared with real quota admission in envtest |
+| Reservation ledger, queue, release controller | 🛠 planned (Phase C) |
+| Flagger gate and rollout lifecycle | 🛠 planned (Phase D) |
+| Admission enforcement, HA, Helm chart, multi-arch image | 🛠 planned (Phase E) |
+| Metrics and the T01–T25 regression suite | 🛠 planned (Phase F) |
 | Kind lab and measurements of Flagger **without** CapacityOps | ✅ implemented and run (Phase 1) |
-| Experiments **with** CapacityOps, GKE validation | 🛠 planned (Phases 6, 7) |
+| Experiments **with** CapacityOps, GKE validation | 🛠 planned (Phases D–G) |
+
+## CapacityPolicy example
+
+```yaml
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: CapacityPolicy
+metadata:
+  name: default
+spec:
+  namespaceSelector:
+    matchLabels:
+      capacityops.io/governed: "true"
+  mode: audit                 # audit (default) | enforce
+  resources:                  # dimensions to check; all default to true
+    cpu: true
+    memory: true
+    ephemeralStorage: true
+    pods: true
+    limits: true
+  hpaProtection:
+    mode: NextScaleUp         # None | NextScaleUp (default) | MaxReplicas | FixedReplicas | Percentage
+  promotion:
+    reserve: true             # also reserve promotion, rollback and cleanup demand
+  maxConcurrentRollouts: 1
+```
+
+`NextScaleUp` protects the HPA's next scale-up step, computed from its real `behavior`. It is limited protection: it does not guarantee that production can grow to `maxReplicas` during a rollout. Use `Percentage`, `FixedReplicas` or `MaxReplicas` for more.
 
 ## Requirements for managed workloads (from Phase 1)
 
@@ -82,7 +113,8 @@ Single experiments and details: [lab/kind](lab/kind/README.md).
 
 ```bash
 make manifests generate   # regenerate CRDs, RBAC and deepcopy
-make test                 # unit tests + envtest
+make test                 # lab-guard tests, unit tests, envtest (incl. quota admission parity)
+make test-race            # the same Go tests with the race detector
 make lint
 make build
 ```

@@ -47,6 +47,6 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 
 ## Conventions
 - Kubebuilder markers drive CRDs. Keep optional durations as `*metav1.Duration`, and nested defaulted structs with `+kubebuilder:default={}`. Otherwise server-side defaults never apply (this bug was caught by a test in Phase 0).
-- `internal/capacity` stays pure: no client calls. Unit test it table-driven.
+- `internal/capacity` stays pure: no client calls, no clock, deterministic output. Unit test it table-driven. Any change to pod charging or quota fit must keep the envtest admission-parity suite (`internal/controller/quota_parity_test.go`) green; it compares the engine with the real kube-apiserver admission chain. Engine formulas are in architecture §5.
 - Decision code must fail closed: on any doubt return `Unknown`/`Unsupported`, never `Fits`.
 - Commit messages are imperative and scoped (e.g. `capacity: add sidecar-aware pod demand`).

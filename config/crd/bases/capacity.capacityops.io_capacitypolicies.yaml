@@ -58,41 +58,64 @@ spec:
               approvalTTL:
                 default: 10m
                 description: |-
-                  ApprovalTTL is how long an approval (and its logical reservation) stays
-                  valid if the rollout does not start deploying.
+                  ApprovalTTL is how long an approval (and its reservation) stays valid if
+                  the rollout does not start deploying.
                 type: string
-              hpaHeadroom:
+              hpaProtection:
                 default: {}
-                description: HPAHeadroom protects production HPA scale-out capacity.
+                description: HPAProtection protects production HPA scale-out capacity.
                 properties:
                   mode:
-                    default: MaxReplicas
-                    description: HPAHeadroomMode selects how much growth capacity
-                      is protected for production HPAs.
+                    default: NextScaleUp
+                    description: |-
+                      Mode selects the protection model. NextScaleUp gives limited protection
+                      (one scale-up step), not growth to maxReplicas.
                     enum:
                     - None
+                    - NextScaleUp
                     - MaxReplicas
-                    - Percent
+                    - FixedReplicas
+                    - Percentage
                     type: string
-                  percent:
-                    description: Percent is used when Mode is Percent.
+                  percentage:
+                    description: Percentage of current replicas protected per HPA
+                      when Mode is Percentage.
                     format: int32
                     maximum: 1000
-                    minimum: 0
+                    minimum: 1
+                    type: integer
+                  replicas:
+                    description: Replicas is the number of extra pods protected per
+                      HPA when Mode is FixedReplicas.
+                    format: int32
+                    maximum: 10000
+                    minimum: 1
                     type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: replicas is required when mode is FixedReplicas
+                  rule: '!has(self.mode) || self.mode != ''FixedReplicas'' || has(self.replicas)'
+                - message: replicas is only allowed when mode is FixedReplicas
+                  rule: '!has(self.replicas) || (has(self.mode) && self.mode == ''FixedReplicas'')'
+                - message: percentage is required when mode is Percentage
+                  rule: '!has(self.mode) || self.mode != ''Percentage'' || has(self.percentage)'
+                - message: percentage is only allowed when mode is Percentage
+                  rule: '!has(self.percentage) || (has(self.mode) && self.mode ==
+                    ''Percentage'')'
               maxConcurrentRollouts:
                 default: 1
                 description: |-
                   MaxConcurrentRollouts is the maximum number of approved or deploying
                   managed releases per namespace.
                 format: int32
+                maximum: 100
                 minimum: 1
                 type: integer
               mode:
                 default: audit
-                description: Mode is audit (report only) or enforce (queue releases
-                  that do not fit).
+                description: |-
+                  Mode is audit (report only, no gate webhook needed: D10) or enforce
+                  (queue releases that do not fit).
                 enum:
                 - audit
                 - enforce
@@ -100,7 +123,8 @@ spec:
               namespaceSelector:
                 description: |-
                   NamespaceSelector selects the namespaces this policy governs.
-                  An empty selector matches all namespaces.
+                  An empty selector matches all namespaces. In the MVP a namespace must be
+                  governed by exactly one policy (D15).
                 properties:
                   matchExpressions:
                     description: matchExpressions is a list of label selector requirements.
@@ -145,6 +169,18 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-map-type: atomic
+              promotion:
+                default: {}
+                description: Promotion controls whether post-candidate demand is reserved.
+                properties:
+                  reserve:
+                    default: true
+                    description: |-
+                      Reserve includes promotion, rollback and cleanup demand in the approval
+                      (the peak over all rollout stages). When false only the candidate stage is
+                      checked, and a promotion may later be refused by quota (R7).
+                    type: boolean
+                type: object
               queueTimeout:
                 default: 1h
                 description: QueueTimeout is how long a release may stay Queued before
@@ -156,36 +192,39 @@ spec:
                 properties:
                   cpu:
                     default: true
-                    description: CPU validates requests.cpu / limits.cpu / cpu quotas.
+                    description: CPU validates requests.cpu / cpu / limits.cpu quotas.
+                    type: boolean
+                  ephemeralStorage:
+                    default: true
+                    description: |-
+                      EphemeralStorage validates requests.ephemeral-storage / ephemeral-storage /
+                      limits.ephemeral-storage quotas.
                     type: boolean
                   limits:
                     default: true
-                    description: Limits also validates limits.* quotas (requests are
-                      always validated when enabled).
+                    description: |-
+                      Limits also validates limits.* quotas (requests are validated when the
+                      dimension is enabled).
                     type: boolean
                   memory:
                     default: true
-                    description: Memory validates requests.memory / limits.memory
-                      / memory quotas.
+                    description: Memory validates requests.memory / memory / limits.memory
+                      quotas.
                     type: boolean
                   pods:
                     default: true
-                    description: Pods validates the pods count quota.
-                    type: boolean
-                type: object
-              surge:
-                default: {}
-                description: Surge controls promotion surge validation.
-                properties:
-                  enabled:
-                    default: true
-                    description: Enabled includes the promotion rolling-update surge
-                      in peak demand.
+                    description: Pods validates the pods and count/pods quotas.
                     type: boolean
                 type: object
             required:
             - namespaceSelector
             type: object
+            x-kubernetes-validations:
+            - message: queueTimeout must be at least 1s
+              rule: '!has(self.queueTimeout) || duration(self.queueTimeout) >= duration(''1s'')'
+            - message: approvalTTL must be between 1s and 24h
+              rule: '!has(self.approvalTTL) || (duration(self.approvalTTL) >= duration(''1s'')
+                && duration(self.approvalTTL) <= duration(''24h''))'
           status:
             description: CapacityPolicyStatus defines the observed state of CapacityPolicy.
             properties:

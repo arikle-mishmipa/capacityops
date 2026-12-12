@@ -8,5 +8,6 @@ spec:
     name: podinfo
   baseline:
     name: podinfo-primary
+  # A human-readable label only; CapacityOps computes the release identity.
   revision: "6.7.1"
   strategy: BlueGreen

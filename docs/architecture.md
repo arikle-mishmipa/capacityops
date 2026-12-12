@@ -1,6 +1,6 @@
 # CapacityOps architecture
 
-Status: **design baseline (Phase 0), corrected by Phase 1 measurements**. Sections marked *(planned)* are not implemented yet; see [PROJECT_STATUS.md](../PROJECT_STATUS.md).
+Status: **Phase B**. The capacity engine (§5) and the CRD contract are implemented and tested; reservations, the Flagger gate and enforcement are designed but not implemented (see [PROJECT_STATUS.md](../PROJECT_STATUS.md)). Section headings say which parts are implemented.
 
 ## 1. Problem
 
@@ -25,7 +25,7 @@ flowchart LR
     subgraph op[CapacityOps Deployment]
       WH[Flagger webhook adapter<br/>internal/integrations/flagger]
       RC[ReleaseRequest controller<br/>internal/controller]
-      ADM[Admission serializer<br/>per-namespace mutex<br/>internal/reservation]
+      ADM[Admission decider<br/>ledger CAS on CapacityPolicy.status<br/>internal/reservation]
       CE[Capacity engine<br/>pure functions<br/>internal/capacity]
     end
     FL[Flagger optional]
@@ -36,15 +36,15 @@ flowchart LR
   RC --> ADM
   ADM --> CE
   ADM -- "read Quota, LimitRange, Deploy, RS, Pods, HPA<br/>(uncached for decisions)" --> API
-  ADM -- "write RR status<br/>(reservation persisted)" --> API
+  ADM -- "CAS ledger entry, then RR status" --> API
   RC -- "watch Canary (dynamic, if CRD exists)<br/>watch ResourceQuota, RR" --> API
 ```
 
 | Package | Responsibility |
 |---|---|
 | `api/v1alpha1` | `CapacityPolicy` (cluster) and `ReleaseRequest` (namespaced) CRDs |
-| `internal/capacity` | Pure calculation: effective pod demand, rollout stage demand, quota fit. No API calls, fully unit tested. |
-| `internal/reservation` | Serialized admission: gathers inputs, calls the engine, persists decision and reservation in RR status |
+| `internal/capacity` | **Implemented.** Pure calculation over a normalized snapshot: per-pod quota charge, rollout stages, HPA protection, constraint-domain fit, structured decision, release identity. No API calls. |
+| `internal/reservation` | *(Phase C)* Admission decisions: reads a snapshot, calls the engine, writes the ledger with CAS, then the RR status |
 | `internal/controller` | Lifecycle state machine, queue re-evaluation, expiry, rollout monitoring |
 | `internal/integrations/flagger` | HTTP confirm-rollout handler, Canary status mapping, dynamic CRD discovery |
 | `cmd` | Manager wiring, leader election, probes, metrics |
@@ -117,97 +117,238 @@ stateDiagram-v2
 
 `Approved` and `Deploying` hold a reservation. A terminal phase releases it only once no pods of the release remain (§6). An `Expired` request for a revision Flagger asks about again is reset to `Requested` and re-evaluated, so it does not reuse the old reservation.
 
-## 5. Capacity calculation *(engine planned for Phase 2; formulas are the contract)*
+## 5. Capacity calculation *(implemented in Phase B: `internal/capacity`)*
 
-All arithmetic uses `resource.Quantity`. No live CPU or memory metrics are used; only declared requests and limits, as quota admission sees them.
+The engine is a pure function, `capacity.Evaluate(Input) Result`. It reads no clock, makes no API or network calls and writes nothing. Its input is a normalized snapshot: the release, constraint domains, LimitRanges, RuntimeClass overheads, protected workloads and other releases' reservations. Converters build that snapshot from API objects without calling the API: `FromResourceQuota`, `FromHPA`, `RuntimeClassOverheads`, `FlaggerStartReplicas` and `PolicyFromSpec`. Whoever calls the engine (the Phase C controller) is responsible for reading a consistent snapshot. Output slices are sorted, so equal input gives byte-identical output whatever the input order (tested by shuffling).
 
-### 5.1 Effective pod demand `P(spec)` for resource `r`
+All arithmetic uses `resource.Quantity`, exactly (no floats, except where the HPA controller itself uses them, §5.3). No live CPU or memory metrics are used, only the declared requests and limits that quota admission sees.
 
-This mirrors how quota admission charges a pod:
+### 5.1 Per-pod quota charge `P(template)`
 
-1. Apply admission defaults: a container with a limit but no request gets request = limit. A missing value is filled from `LimitRange` (`defaultRequest`, then `default`) of type `Container`.
-2. `app = Σ containers + Σ restartable init containers (sidecars, restartPolicy: Always)`.
-3. `init = max over non-restartable init container i of (request_i + Σ sidecars declared before i)`.
-4. `P = max(app, init) + spec.overhead` (from the RuntimeClass, when it is set on the template).
-5. `pods` = 1 per pod.
+The engine mirrors the admission chain of kube-apiserver v1.37, in its order:
 
-The same formula with limits gives `P_limits` for `limits.*` quotas.
+1. **Pod defaulting** (at decode, before admission): a container with a limit but no request gets request = limit.
+2. **LimitRanger defaults** (`Container` items): missing limits come from `default`, missing requests from `defaultRequest`. The API server defaults LimitRange items when they are stored: `max` becomes `default` when `default` is unset, and `default` becomes `defaultRequest`. Within one LimitRange the last item wins. The order between several LimitRanges is undefined, so conflicting defaults are `Unsupported`.
+3. **LimitRanger validation**: `min`, `max` and `maxLimitRequestRatio` per container and init container, and `Pod` items on the aggregate. A violation is `AdmissionWouldReject`. So is a request above its limit.
+4. **RuntimeClass**: a missing class is `AdmissionWouldReject`. Its `overhead.podFixed` is added to the pod's requests, and to its limits only for resources that have a non-zero limit. An explicit `spec.overhead` in a template is `Unsupported`.
+5. **Aggregation**, sidecar-aware, as `component-helpers` `PodRequests`/`PodLimits` do it:
+   - `app = Σ containers + Σ sidecars` (sidecars are init containers with `restartPolicy: Always`);
+   - `init_i = request_i + Σ sidecars declared before i`;
+   - `P = max(app, max_i init_i) + overhead`.
+6. **Quota resource names**, as the quota pod evaluator charges them:
+   - `cpu` = `requests.cpu`, and the same for `memory` and `ephemeral-storage`;
+   - `limits.*`;
+   - `hugepages-<size>` and `requests.hugepages-<size>`;
+   - `requests.<extended resource>`;
+   - `pods` = `count/pods` = 1.
+7. **Not modeled, so `Unsupported`**: pod-level resources (`spec.resources`) and DRA resource claims.
 
-### 5.2 Rollout demand (Blue/Green, Flagger kubernetes provider) *(revised after Phase 1)*
+Quota scopes use these pod attributes:
+- `BestEffort`: no container has a positive CPU or memory request or limit.
+- `Terminating`: `activeDeadlineSeconds` is set.
+- the PriorityClass name.
+- `CrossNamespacePodAffinity`: any affinity term names other namespaces or has a namespace selector.
 
-Let `N_p` be live primary replicas, `P_new` the Green template demand, and `N_g` the largest size Green can reach:
+A quota with a CPU or memory resource requires every container to set it; otherwise admission answers `must specify`. The engine reports that as `AdmissionWouldReject`, naming the container.
 
-- target `spec.replicas` > 0 → that value;
-- else no HPA → `N_p`;
-- else the target HPA's `maxReplicas` (it starts at `minReplicas` but can grow during analysis).
+### 5.2 Rollout stages
 
-| Stage | Additional demand over current usage |
+Notation:
+- `P_new`: the charge of one new-template pod.
+- `N_g`: Green's **actual starting** replica count (D14). For Flagger, `FlaggerStartReplicas` gives the measured rule (E8, E13): the target's `spec.replicas` if it is above 0; otherwise the primary's replicas when there is no HPA; otherwise `max(HPA minReplicas, 1)`.
+- `N_p`: live production replicas.
+- `h`: protected growth of production (§5.3).
+
+| Stage | BlueGreen (Flagger kubernetes provider) | RollingUpdate |
+|---|---|---|
+| Candidate | `G = N_g × P_new` | — |
+| Validation | `G` (Green HPA growth during analysis is **not** reserved; reported as an assumption) | — |
+| Promotion | `G + S`, `S = (N_p + h) × P_new` | `S` |
+| Rollback | `G + S` | `S` |
+| Cleanup | `G + S` (creates nothing; charges stay until replaced pods are gone) | `S` |
+
+`Required = max over reserved stages − (existing new-template pods × P_new)`, floored at zero. Pods of the new template that already exist are already in `status.used`, so they are not counted again. With `promotion.reserve: false`, only Candidate and Validation are reserved, and the result carries the assumption `PromotionNotReserved`.
+
+Every stage's demand is in `Result.Stages`, reserved or not. A later re-check (for example at `confirm-promotion`, Phase D) can therefore revalidate one stage without recomputing the plan.
+
+**Why `S` is the full production size, not `maxSurge`.** Old pods stay charged to quota until they are gone, while the Deployment controller already counts them as removed. Measured peaks were baseline + Green + `N_p` new pods (E1, E4, E8b). A refused pod create is also expensive: the ReplicaSet controller backs off exponentially (E10b).
+
+**Rollback.** A rollback after promotion brings back the previous template while the new pods are still charged, so it is bounded by the promotion peak. That holds if the pods of an interrupted promotion have terminated; the result says so (`RollbackAfterInterruptedPromotion`). An abort before promotion only removes Green and adds nothing.
+
+### 5.3 Production HPA protection (D14)
+
+For an HPA-managed workload, the variables are:
+- `c`: current replicas;
+- `m`: `minReplicas`, treated as at least 1;
+- `M`: `maxReplicas`.
+
+The protected growth `h` (in pods) is:
+
+| Mode | `h` |
 |---|---|
-| 1. Green | `G = N_g × P_new` |
-| 2. Promotion (primary rolls while Green runs) | `S = N_p × P_new` |
-| 3. Finalising (Green → 0) | ≤ 0 |
+| any mode, `c < m` | at least `m − c` (the HPA goes to `minReplicas` at once, even with scale-up disabled) |
+| scale-up `selectPolicy: Disabled` | `max(0, m − c)` |
+| `None` | `max(0, m − c)` |
+| `NextScaleUp` (default) | `min(max(L, m), M) − c`, where `L` is the HPA controller's next scale-up limit: without `spec.behavior`, `max(2c, 4)`; with it, per policy `Pods: c + v` and `Percent: ceil(c × (1 + v/100))` computed in float64 like the controller, combined by `selectPolicy` (`Max` or `Min`) |
+| `MaxReplicas` | `M − c` |
+| `FixedReplicas: n` | `min(n, M − c)` |
+| `Percentage: p` | `min(ceil(c × p / 100), M − c)` |
+| `c = 0` | 0 (the HPA does not scale up from zero) |
 
-`Required = G + S`. With `surge.enabled=false`, `S = 0`.
+Per-pod charge:
+- For the release's own production workload it is `max(P_old, P_new)` per resource, because it may grow with either template during promotion.
+- For other protected workloads it is their own template's charge.
 
-**Why `S` is the full primary size and not `maxSurge`.** The Phase 0 formula was `maxSurge × P_new + N_p × max(0, P_new − P_old)`. It underestimates: old pods are charged to quota until they are gone, while the Deployment controller already counts them as removed. Measured peaks were baseline + Green + `N_p` new pods (600m, 900m, 700m in E1, E4, E8b), not baseline + Green + `maxSurge`. A refused create is also costly: the ReplicaSet controller backs off exponentially, so a promotion can stay stuck after quota frees (E10b). `S = N_p × P_new` avoids any refusal. It is conservative: a slower promotion would sometimes fit in less.
+That workload's `h` also enlarges `S` (§5.2), since the grown production must be replaced as well.
 
-### 5.3 Protected HPA headroom `H`
+**`NextScaleUp` is limited protection, not a guarantee.** It reserves one scale-up step from the current size and assumes no scale-up already happened in the HPA's current period, which gives the largest step. During a long rollout production may need more than one step, and nothing guarantees growth to `maxReplicas`.
 
-For each HPA in the namespace whose target is **not** this release's Green target, using that target's current template demand `P_t`:
+| Mode | Production protection | Releases queued | Idle quota |
+|---|---|---|---|
+| `None` | none beyond `minReplicas` | fewest | least |
+| `NextScaleUp` | one HPA step | few | low |
+| `Percentage` / `FixedReplicas` | as configured | medium | medium |
+| `MaxReplicas` | full HPA range | most | most |
 
-- `MaxReplicas`: `H += (maxReplicas − currentReplicas) × P_t`
-- `Percent`: `H += min(maxReplicas − current, ceil(current × pct / 100)) × P_t`
+### 5.4 Constraint domains and the fit test
 
-For this release's own primary HPA use `max(P_old, P_new)` per resource, because it may scale with either template during promotion. Green growth is already inside `G`.
+A **constraint domain** is platform-neutral (D15). Its fields are kind, name, the namespaces whose pods it charges, `hard`, `used`, unsynced limits, and scopes.
 
-### 5.4 Fit test, per ResourceQuota
+- A `ResourceQuota` becomes a domain covering its own namespace, with `hard = min(spec.hard, status.hard)` per resource.
+  - Admission enforces `status.hard` only (verified in source and in envtest), so a raised limit counts only once it is synced, and a lowered limit counts at once.
+  - A limit that is in `spec.hard` but not yet in `status.hard` is *unsynced*. Admission does not enforce it yet, but its usage is unknown, so the engine answers `Unknown` until the quota controller syncs it. This is deliberately stricter than admission (envtest: "is stricter than admission while a new limit is not yet synced").
+- An OpenShift `ClusterResourceQuota` will become a domain covering several namespaces (§11.2).
 
-Every ResourceQuota in the namespace is enforced independently by admission, so every one must pass. For each quota `q` and each tracked resource `r` that the policy validates (`requests.cpu`/`cpu`, `requests.memory`/`memory`, `limits.*`, `pods`, `count/pods`):
+For every domain that covers the release namespace and whose scopes match the new pods, and every resource in its `hard`:
 
 ```
-Used_q(r) + Reserved_others(r) + H(r) + Required(r) ≤ Hard_q(r)
+Remaining = Hard − Used − Reserved − Headroom − Required   ≥ 0 to fit
 ```
 
-- `Used_q` comes from `status.used`, the quota controller's view. It already includes running pods.
-- `Reserved_others` = Σ over **other** releases in `Approved`/`Deploying` of the *outstanding* reservation `max(0, Required_i − Consumed_i)`. `Consumed_i` = effective demand of release `i`'s own new pods (pods with the Green template hash plus new-hash primary pods) that already exist. A reservation therefore moves into `Used_q` as it is consumed and is never counted twice.
-- `Available(r) = min_q(Hard_q − Used_q − Reserved_others)` is reported in status.
-- A namespace without any ResourceQuota → `Fits` (no quota constraint), with reason "no ResourceQuota".
+- `Used` is `status.used`. It already includes running and terminating pods.
+- `Reserved` is the sum of other releases' outstanding reservations in namespaces the domain covers, if their pod scope matches the domain. A reservation of unknown scope counts everywhere, because counting twice is safe and never counting is not.
+- `Headroom` comes from protected workloads in covered namespaces whose pods match the domain's scopes.
+- Domains are evaluated **independently and never summed**: each must fit on its own.
+  - `Available` is the minimum over domains, per resource.
+  - `ProtectedHeadroom` is the maximum.
+  - `Limiting` is the entry with the smallest `Remaining / Hard`. A tie goes to the first domain, then the first resource name.
 
-### 5.5 Unknown and Unsupported (fail-closed in enforce mode)
+Each domain and resource pair gets one status:
 
-| Situation | Decision |
+| Status | When |
 |---|---|
-| API read error, target Deployment missing or UID mismatch | `Unknown` |
-| Quota with `scopes`/`scopeSelector` (v1alpha1) | `Unsupported` |
-| Quota tracks a resource the pods use but CapacityOps cannot model (extended resources, hugepages) | `Unsupported` |
-| Quota tracks `requests.X`/`limits.X` and a container still lacks it after LimitRange defaulting (admission would reject the pod) | `Unsupported` |
-| Mutating admission webhooks may change pod resources | not detectable, documented limitation |
-| Several CapacityPolicies select the namespace | `Unsupported` (reason `PolicyConflict`); the effective mode is enforce if any of them enforces |
+| `Evaluated` | the formula above was applied |
+| `NotAffected` | the domain's scopes do not match the new pods, or the resource counts objects the release does not create (`services`, `count/configmaps`, …; reported as an assumption) |
+| `SkippedByPolicy` | the policy disables that dimension (`resources.cpu`, `memory`, `ephemeralStorage`, `pods`, `limits`) |
+| `Unsupported` | an unknown scope or operator, `count/replicasets.apps` (a rollout creates ReplicaSets), a resource the engine does not model, or a value admission would require (`must specify`) |
+| `Unknown` | an unsynced limit, or `status.used` lacks the resource (admission refuses with "status unknown") |
 
-Object-count quotas other than pods (`count/replicasets.apps`, services, storage) are not evaluated and are listed as a limitation.
+### 5.5 Decision (fail closed)
 
-## 6. Admission, concurrency and reservations
+The first matching row wins:
 
-- **Single decider.** Leader election is on. Only the leader makes admission decisions. A non-leader replica answers the webhook with HTTP 503, which Flagger treats as "not approved" and retries. The default is `replicas: 1`.
-- **Serialized per namespace.** The webhook path and the reconcile path both call `reservation.Admit(namespace)` under one in-process per-namespace mutex. Inside it, ReleaseRequests are listed through the **uncached API reader**, so the decider always sees its own latest writes. The reservation is persisted in `status.reservation` (optimistic concurrency on `resourceVersion`) **before** HTTP 200 is returned.
-- **Queue.** FIFO per namespace by `status.queuedAt` (strict, with no backfill, so large releases are not starved). `maxConcurrentRollouts` counts `Approved + Deploying`.
-- **Release identity** *(revised after Phase 1)*. `spec.revision` is CapacityOps' own hash of the target Deployment's pod template plus tracked ConfigMaps and Secrets, read when the webhook arrives. The Flagger checksum is stored for information only. ReleaseRequest name = `<canary>-<revision>`. A revision released again after a terminal phase is a new attempt (suffix or reset; decide in Phase 3).
-- **Idempotency.** Repeated webhook calls for the same revision get the same object. `Deploying` returns 200. `Approved` but not yet started is **re-evaluated** (own reservation excluded) before returning 200.
-- **Supersede** *(revised)*. Detected by watching the target template, not the webhook: while gated or `Progressing`, Flagger does not tell us. A new revision moves the older request to `Superseded`. Its reservation is only dropped as in the next bullet.
-- **Releasing a reservation** *(revised)*. The phase alone is not enough. Hold the reservation while the target has `spec.replicas > 0` or any pod of the release exists. A failed promotion leaves Green running.
-- **Re-evaluation triggers.** ResourceQuota changes, ReleaseRequest changes, Canary and target Deployment changes, and a periodic requeue (30s). Pods are **not** watched cluster-wide; they are listed by selector during a decision.
-- **Restart recovery.** All state is in RR status. There is no in-memory state except the mutex.
-- **Honesty.** Reservations are *logical*. They do not stop unmanaged workloads from consuming quota. When `Used + Reserved` exceeds `Hard` for an approved release, set condition `CapacityConflict=True` and emit a Warning event. Nothing is evicted or modified.
+| # | Condition | Decision / reason |
+|---|---|---|
+| 1 | input invalid: negative quantity, missing namespace, unknown strategy or mode, BlueGreen with no Green replicas, an impossible HPA, … | `Unknown` / `InvalidInput` |
+| 2 | admission would reject the new pods (LimitRange, missing RuntimeClass, request above limit, `must specify`) | `Unsupported` / `AdmissionWouldReject` |
+| 3 | an `Evaluated` entry does not fit | `Insufficient` / `InsufficientQuota` |
+| 4 | an entry is `Unknown` | `Unknown` / `QuotaStatusUnknown` |
+| 5 | an entry is `Unsupported`, or the pods cannot be modeled | `Unsupported` / `UnsupportedConstraint` |
+| 6 | no entry was evaluated | `Fits` / `NoQuota` |
+| 7 | otherwise | `Fits` / `CapacityAvailable` |
 
-## 7. Modes
+Every result carries structured **findings** (kind `Invalid`, `Unsupported`, `Assumption` or `Info`, with a stable code). These are always present:
+- `QuotaOnlyNotScheduling`
+- `NoResourceMutatingWebhooks`
+- `TerminatingPodsStayCharged`
+- `RollbackAfterInterruptedPromotion` (BlueGreen only)
+
+Others appear when they apply, for example `HPANoRecentScaleEvents`, `CandidateHPAGrowthNotReserved`, `PromotionNotReserved` and `ObjectCountNotCreated`. Nothing unsupported is silently ignored. Every `Unsupported` or `Unknown` entry becomes a finding.
+
+### 5.6 Terminating pods
+
+Quota charges a pod until it reaches a terminal phase (`Succeeded`/`Failed`), or until its deletion timestamp plus grace period has passed (quota pod evaluator `QuotaV1Pod`). Phase 1 E1 measured the effect. The engine uses `status.used`, so terminating pods are always included. When the controller counts a release's own pods to reduce its outstanding reservation, `CountsAsConsumed` excludes terminating pods, while `PodCharged` mirrors the quota rule. A terminating pod is therefore counted in `Used` and still reserved. That counts twice, which is safe, and never zero times.
+
+### 5.7 Release identity (D20)
+
+- `Revision` is `sha256:<hex>` of the canonical JSON of:
+  - the pod template, without the `pod-template-hash` label and `creationTimestamp`;
+  - the Deployment strategy;
+  - whether `spec.replicas` is set;
+  - tracked configuration (kind, name, content digest), sorted.
+
+  Quantities encode canonically, so `1000m` and `1` hash the same, and any change that alters what runs alters the hash.
+- `DemandDigest` hashes the effective per-pod charges, the scope attributes, the replica counts and the strategy. It detects a demand change (for example a new LimitRange default) for an unchanged revision.
+- The ReleaseRequest spec is immutable after creation (CEL), except `cancel`, which can only go from false to true.
+
+### 5.8 Quota is not scheduling
+
+The engine never reads nodes. `Fits` means *namespace quota admission would accept the release's pods, given the snapshot and the stated assumptions*. It does **not** mean the pods will be scheduled. Physical capacity (nodes, autoscaler limits, affinity, topology, volumes, IPs) is a separate, future layer (§11.5), and the two answers are never combined into one decision.
+
+### 5.9 Verification
+
+- **Unit tests** (`internal/capacity`, 31 tests, 199 cases) cover the formulas, every protection mode, the HPA scale-up limit (including a float rounding case where exact arithmetic would differ from the controller), scopes, identity, determinism, invalid input and fail-closed paths.
+- **Admission parity** (`internal/controller/quota_parity_test.go`, 32 cases) runs against the real kube-apiserver v1.37 admission chain in envtest:
+  - It compares the pods admission admits with the pods the engine approves.
+  - It compares the error category on the first refusal.
+  - It compares the usage admission adds for one pod with the engine's charge.
+  - envtest has no controller-manager and no scheduler, so quota status is written by the test. A sync quota makes sure admission's informer has seen it.
+- **What parity cannot verify:**
+  - terminating-pod accounting (no pod ever terminates in envtest);
+  - usage release after deletion;
+  - the quota controller's resync;
+  - the Deployment and ReplicaSet controllers;
+  - the HPA controller.
+
+  These rest on unit tests, the cited source, and the Phase 1 measurements on Kind.
+
+## 6. Reservations and concurrency *(design approved; ledger implemented in Phase C)*
+
+Section 11.1 separates the four layers: calculation (§5), logical reservation (this section), admission validation and enforcement.
+
+- **Authoritative ledger (D12).** Reservations live in `CapacityPolicy.status`. Every change is a compare-and-swap: an update that carries the policy's `resourceVersion`. On conflict the decider re-reads the policy and the namespace, re-runs the engine and tries again. Leader election stays, but only to avoid wasted work; correctness does not depend on it, because a second decider loses the CAS.
+- **Ledger schema** (added in Phase C). Each entry holds:
+  - the owner (ReleaseRequest namespace, name and UID);
+  - the release identity (revision and demand digest);
+  - the domains it applies to;
+  - the outstanding resources and pod scope;
+  - `approvedAt` and `expiresAt`;
+  - a state: `Active` or `Releasing`.
+
+  Entries are bounded by `maxConcurrentRollouts` × namespaces. Status size and write contention on one policy object are a recorded risk (R13).
+- **Admission order** (one decision):
+  1. Read the policy (`resourceVersion` *v*) and the namespace snapshot.
+  2. Evaluate with the ledger's other entries as `Reservations`.
+  3. Write the ledger entry with CAS on *v*.
+  4. Only then set the ReleaseRequest to `Approved`.
+  5. Only then answer the gate with HTTP 200.
+- **The ledger authorizes, the ReleaseRequest reports.** A gate call returns 200 only if the ledger holds an `Active`, unexpired entry whose identity matches the ReleaseRequest. An `Approved` phase without that entry authorizes nothing, and the request is re-evaluated.
+- **Crash recovery.** Restart needs no in-memory state:
+
+  | Crash point | State after restart | Recovery |
+  |---|---|---|
+  | after the ledger write, before the RR status update | entry exists, RR not `Approved` | reconcile completes the RR status if the entry is valid and the identity matches; otherwise it removes the entry. The gate gets 200 only after that. |
+  | after the RR update, before the HTTP answer | both written | Flagger retries; the same revision gets the same answer (idempotent) |
+  | ledger write lost (conflict) but RR set by mistake | RR `Approved`, no entry | not authorized; re-evaluated |
+  | RR deleted | orphan entry | entry removed once no pods of the release remain |
+
+- **Releasing a reservation (R2).** A terminal phase moves the entry to `Releasing`, and it is only removed when the target has no replicas and no pods of the release remain. Supersede and failure are handled the same way: a failed promotion leaves Green running (E10).
+- **Outstanding amount.** `Required − Consumed`. `Consumed` counts the release's own non-terminating new-template pods (§5.6), so a reservation moves into `status.used` as pods appear and is never counted twice.
+- **Queue.** FIFO per namespace by `queuedAt`, with no backfill, so large releases are not starved. `maxConcurrentRollouts` counts active ledger entries. `queueTimeout` ends waiting.
+- **Re-evaluation triggers.** ResourceQuota, LimitRange, HPA, ReleaseRequest, Canary and target Deployment changes, plus a periodic requeue. Pods are listed by selector during a decision, not watched cluster-wide.
+- **Honesty.** Reservations are *logical*. They do not stop unmanaged workloads, manual scaling or other controllers from consuming quota. When `Used + Reserved` exceeds `Hard` for an approved release, CapacityOps reports `CapacityConflict` and a Warning event. It never evicts, scales or edits workloads or quotas. Only enforcement layers can close that gap (§11.1).
+
+## 7. Modes (D10)
 
 | | audit | enforce |
 |---|---|---|
-| Fits | Approved | Approved |
-| Insufficient / Unknown / Unsupported | Approved, `CapacityAvailable=False`, Warning event | Queued, webhook returns non-2xx |
-| CapacityOps unreachable, gate configured on the Canary | rollout **held** | rollout held |
+| Gate webhook | **not configured**; CapacityOps observes Canary and Deployment objects and reports | `confirm-rollout` configured on the Canary |
+| Fits | reported | Approved, reservation written |
+| Insufficient / Unknown / Unsupported | reported (`CapacityAvailable=False`, Warning event) | Queued; gate returns non-2xx, so Flagger waits and retries |
+| Incompatible revision mid-rollout | reported | blocked or aborted through Flagger's `rollback` hook; the primary is never touched (D11) |
+| CapacityOps unavailable | **no effect on any rollout** | new rollouts held (fail closed); running production unaffected. Break-glass: remove the webhook from the Canary. |
 
-Phase 1 confirmed that a configured but unreachable `confirm-rollout` holds the rollout (E11). That contradicts "audit never blocks". **Proposed for Phase 3:** audit mode needs no gate webhook; CapacityOps observes Canary and Deployment objects and reports. Users add the `confirm-rollout` webhook only for enforcement. Running production workloads are never affected, because CapacityOps is not in their data or admission path.
+Running production workloads never depend on CapacityOps: it is not in their data path or pod admission path. In audit mode it cannot block anything, because nothing calls it.
 
 ## 8. Security
 
@@ -247,7 +388,7 @@ Decisions D10–D20 were approved by the project owner on 2026-12-13, after the 
 | D19 | **Kind-based integration tests run in GitHub Actions**, with explicit limits on resources, concurrency and run time, not on the shared development machine. | Local memory is shared with other projects (review F-19) |
 | D20 | **Release identity is deterministic and computed by CapacityOps** from the canonical workload specification (pod template, strategy, replica field, tracked configuration), separate from a *demand digest* of the effective per-pod resources. The ReleaseRequest spec is immutable after creation, except `cancel` (false → true). **Refines D8.** | Approval must bind to exactly what will run (review F-04, F-05) |
 
-## 10. Risks to resolve in Phases 2–3
+## 10. Risks
 
 | # | Risk | Evidence | Planned mitigation |
 |---|---|---|---|
@@ -260,3 +401,79 @@ Decisions D10–D20 were approved by the project owner on 2026-12-13, after the 
 | R7 | **Promotion cannot fit** after Green was approved (quota or demand changed) | E7, E10 | reserve `G + S` up front; re-check at `confirm-promotion` (holding works: E14b) |
 | R8 | **Slow recovery after refused creates** (ReplicaSet backoff) | E3c, E10b | prevent refusals; do not assume freed quota is used immediately |
 | R9 | **Onboarding needs 2×**: Flagger initialization runs the target and the new primary together | E1 timeline | document |
+| R10 | **Unsynced quota limit** blocks decisions (`Unknown`) until the quota controller copies `spec.hard` to `status.hard` | envtest parity; admission source | normally seconds; reported with the limit's name |
+| R11 | **Mutating admission webhooks** that change pod resources are invisible to the engine | by design | stated as an assumption in every result; Phase E may compare admitted pods with predictions |
+| R12 | **Demand changes without a new revision** (LimitRange or RuntimeClass edits) | engine design | `DemandDigest`; re-evaluate on LimitRange changes (Phase C) |
+| R13 | **Ledger size and write contention** on one `CapacityPolicy` object across many namespaces | D12 | bounded entries; measure in Phase C; per-namespace sharding is the fallback (needs owner approval) |
+| R14 | **`NextScaleUp` protects one step only**; production may need more during a long rollout | D14 | document; offer `Percentage`/`MaxReplicas`; Phase D can re-check at `confirm-promotion` |
+| R15 | **Pod-level resources, DRA claims and explicit overhead** are `Unsupported`, so enforce mode blocks such workloads | engine scope | report clearly; model when needed |
+| R16 | **Green HPA growth during analysis** is not reserved | D14 | reported as an assumption; re-check at promotion |
+
+## 11. Boundaries and future work
+
+### 11.1 Four layers: calculation, reservation, admission, enforcement (D18)
+
+| Layer | What it guarantees | Status |
+|---|---|---|
+| 1. **Capacity calculation** | a correct answer for a snapshot (§5) | implemented (Phase B) |
+| 2. **Logical reservation** | CapacityOps-managed releases cannot be approved against the same capacity (ledger CAS, §6) | Phase C |
+| 3. **Admission validation** | requests that bypass the gate can be refused or flagged at the API | Phase E |
+| 4. **Actual enforcement** | the cluster refuses consumption of reserved capacity | partial: only Kubernetes quota admission enforces anything |
+
+A logical reservation alone guarantees nothing against non-participants. Two rules follow:
+- **Prefer native admission where its guarantees suffice.** A `ValidatingAdmissionPolicy` (CEL) can do a lot without CapacityOps in the request path: require the gate annotation on managed Deployments, forbid `spec.replicas` on Flagger targets (R6), refuse direct scaling of managed targets, and protect CapacityOps' own objects. It cannot read quota usage or the ledger, so it **cannot** replace the transactional reservation check.
+- **A validating admission webhook remains an option** for checks that need the ledger, such as refusing a pod create that would eat reserved capacity. Its costs are latency, a failure mode on the pod path, and the risk of blocking production recovery (`failurePolicy`, namespace exclusions and break-glass are then mandatory). It is not chosen yet; Phase E decides with measurements.
+
+### 11.2 OpenShift and shared quota (future)
+
+No OpenShift dependency is added. The engine is ready for the following:
+
+- **`ClusterResourceQuota`** becomes one constraint domain whose `Namespaces` is the set the quota selects. Its `status.total` gives hard and used, and `status.namespaces` gives per-namespace usage. **`AppliedClusterResourceQuota`** (the namespaced, read-only view) lets a namespace-scoped reader discover which cluster quotas apply. The domain model already evaluates any number of overlapping domains without summing them.
+- **Shared quota across namespaces**: a domain covering several namespaces collects reservations and headroom from all of them (`Constraint.covers`). The ledger must then coordinate reservations across namespaces. With one policy per namespace (D15), two namespaces under different policies could share one cluster quota, so the ledger key must become the domain, not the policy. That is a Phase C design constraint: entries carry their domain IDs.
+- **Platform capability discovery**: detect `quota.openshift.io` through API discovery, the same way Flagger CRDs are discovered, and report unknown quota kinds as `Unsupported`.
+- **Security Context Constraints and arbitrary UIDs**: the image must run as any non-root UID with group 0 (no fixed `runAsUser` in the chart, writable paths group-owned), which works under `restricted-v2`.
+- **Disconnected environments**: no runtime downloads; images and charts can be mirrored; nothing calls outside the cluster.
+
+### 11.3 Placeholder pods: not implemented (D17)
+
+A placeholder pod would hold quota for an approved release and be deleted just before the real pods are created. It is recorded here only for a possible isolated experiment. Risks:
+
+1. **Release race**: between deleting placeholders and creating real pods, anything else can take the freed quota. Quota is not handed over atomically.
+2. **Production HPA impact**: placeholders consume the quota production would scale into, unless they are sized and scoped carefully. That is the problem CapacityOps exists to prevent.
+3. **Cluster Autoscaler**: pending placeholders trigger scale-up of real nodes (cost). Running placeholders keep nodes from scaling down.
+4. **Scheduler**: placeholders occupy node capacity and may preempt or be preempted, depending on PriorityClass.
+5. **Quota accounting delays**: usage is released only after the pod is gone (terminating pods stay charged, §5.6), so the real pods can be refused right after the placeholders are deleted.
+6. **Operator failure** while placeholders exist leaves quota held with nobody to release it.
+7. **Cleanup and orphans**: owner references and finalizers are needed, plus a sweeper for leftovers.
+8. **OpenShift SCC**: placeholder pods need an SCC that admits them in every namespace.
+
+The operator gets **no** pod create or delete permission for this.
+
+### 11.4 Observability contract (future metrics)
+
+Metrics are defined now and implemented in Phase F. Labels are bounded: namespace, policy, decision, reason code, resource, stage, mode. **Never** release names, revisions, identities or commit hashes.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `capacityops_evaluation_duration_seconds` | histogram | `mode` |
+| `capacityops_decisions_total` | counter | `namespace`, `decision`, `reason`, `mode` |
+| `capacityops_evaluation_errors_total` | counter | `reason` (`InvalidInput`, `QuotaStatusUnknown`, read errors) |
+| `capacityops_available_capacity` | gauge | `namespace`, `domain`, `resource` |
+| `capacityops_protected_headroom` | gauge | `namespace`, `resource`, `protection_mode` |
+| `capacityops_reserved_capacity` | gauge | `namespace`, `resource` |
+| `capacityops_releases` | gauge | `namespace`, `phase` |
+| `capacityops_reservation_expirations_total` | counter | `namespace` |
+| `capacityops_capacity_conflicts_total` | counter | `namespace` |
+| `capacityops_gate_request_duration_seconds` | histogram | `code` |
+
+`domain` is bounded by the number of quota objects. A per-release explanation goes in ReleaseRequest status, conditions and events, not in metrics. Dashboards and alert rules are examples only; nothing is installed.
+
+### 11.5 Physical capacity and other future enhancements
+
+None of these are implemented: node allocatable, Cluster Autoscaler maximum size, node-pool restrictions, affinity and anti-affinity, taints and tolerations, topology spread, zones, volume scheduling, pod IPs, cloud quotas, cost estimates, and prediction from history. If added, each answer must say which kind it is:
+
+- **guaranteed**: what admission will enforce, which is namespace quota today;
+- **estimated**: what the scheduler probably can place on existing nodes;
+- **depends on provisioning**: what needs new nodes or cloud quota.
+
+These kinds are never merged into one `Fits`.

@@ -7,8 +7,17 @@ spec:
     matchLabels:
       capacityops.io/governed: "true"
   mode: audit
-  hpaHeadroom:
-    mode: MaxReplicas
+  resources:
+    cpu: true
+    memory: true
+    ephemeralStorage: true
+    pods: true
+    limits: true
+  hpaProtection:
+    # NextScaleUp protects one HPA scale-up step, not growth to maxReplicas.
+    mode: NextScaleUp
+  promotion:
+    reserve: true
   maxConcurrentRollouts: 1
   queueTimeout: 1h
   approvalTTL: 10m

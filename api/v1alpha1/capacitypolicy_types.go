@@ -21,66 +21,100 @@ const (
 	ModeEnforce EnforcementMode = "enforce"
 )
 
-// HPAHeadroomMode selects how much growth capacity is protected for production HPAs.
-// +kubebuilder:validation:Enum=None;MaxReplicas;Percent
-type HPAHeadroomMode string
+// ProtectionMode selects how much scale-out capacity is protected for
+// production workloads that have a HorizontalPodAutoscaler (D14).
+// +kubebuilder:validation:Enum=None;NextScaleUp;MaxReplicas;FixedReplicas;Percentage
+type ProtectionMode string
 
 const (
-	// HPAHeadroomNone protects no HPA growth.
-	HPAHeadroomNone HPAHeadroomMode = "None"
-	// HPAHeadroomMaxReplicas protects growth from current replicas up to spec.maxReplicas.
-	HPAHeadroomMaxReplicas HPAHeadroomMode = "MaxReplicas"
-	// HPAHeadroomPercent protects growth of Percent% above current replicas, capped at maxReplicas.
-	HPAHeadroomPercent HPAHeadroomMode = "Percent"
+	// ProtectionNone protects no HPA growth.
+	ProtectionNone ProtectionMode = "None"
+	// ProtectionNextScaleUp protects the next scale-up step the HPA is allowed to
+	// take from its current size, following its behavior (policies, selectPolicy,
+	// disabled scale-up) and min/max replicas. It does NOT guarantee that
+	// production can grow to maxReplicas during a rollout.
+	ProtectionNextScaleUp ProtectionMode = "NextScaleUp"
+	// ProtectionMaxReplicas protects growth from the current size up to maxReplicas.
+	ProtectionMaxReplicas ProtectionMode = "MaxReplicas"
+	// ProtectionFixedReplicas protects Replicas extra pods, capped at maxReplicas.
+	ProtectionFixedReplicas ProtectionMode = "FixedReplicas"
+	// ProtectionPercentage protects ceil(current x Percentage / 100) extra pods,
+	// capped at maxReplicas.
+	ProtectionPercentage ProtectionMode = "Percentage"
 )
 
-// ResourceValidation selects which quota dimensions are validated.
+// ResourceValidation selects which quota dimensions are validated. A quota
+// dimension that is turned off is reported as skipped, never silently ignored.
 type ResourceValidation struct {
-	// CPU validates requests.cpu / limits.cpu / cpu quotas.
+	// CPU validates requests.cpu / cpu / limits.cpu quotas.
 	// +kubebuilder:default=true
 	// +optional
 	CPU *bool `json:"cpu,omitempty"`
-	// Memory validates requests.memory / limits.memory / memory quotas.
+	// Memory validates requests.memory / memory / limits.memory quotas.
 	// +kubebuilder:default=true
 	// +optional
 	Memory *bool `json:"memory,omitempty"`
-	// Pods validates the pods count quota.
+	// EphemeralStorage validates requests.ephemeral-storage / ephemeral-storage /
+	// limits.ephemeral-storage quotas.
+	// +kubebuilder:default=true
+	// +optional
+	EphemeralStorage *bool `json:"ephemeralStorage,omitempty"`
+	// Pods validates the pods and count/pods quotas.
 	// +kubebuilder:default=true
 	// +optional
 	Pods *bool `json:"pods,omitempty"`
-	// Limits also validates limits.* quotas (requests are always validated when enabled).
+	// Limits also validates limits.* quotas (requests are validated when the
+	// dimension is enabled).
 	// +kubebuilder:default=true
 	// +optional
 	Limits *bool `json:"limits,omitempty"`
 }
 
-// HPAHeadroomPolicy protects capacity that production workloads need to scale.
-type HPAHeadroomPolicy struct {
-	// +kubebuilder:default=MaxReplicas
+// HPAProtectionPolicy protects capacity that production workloads need to scale out.
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'FixedReplicas' || has(self.replicas)",message="replicas is required when mode is FixedReplicas"
+// +kubebuilder:validation:XValidation:rule="!has(self.replicas) || (has(self.mode) && self.mode == 'FixedReplicas')",message="replicas is only allowed when mode is FixedReplicas"
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'Percentage' || has(self.percentage)",message="percentage is required when mode is Percentage"
+// +kubebuilder:validation:XValidation:rule="!has(self.percentage) || (has(self.mode) && self.mode == 'Percentage')",message="percentage is only allowed when mode is Percentage"
+type HPAProtectionPolicy struct {
+	// Mode selects the protection model. NextScaleUp gives limited protection
+	// (one scale-up step), not growth to maxReplicas.
+	// +kubebuilder:default=NextScaleUp
 	// +optional
-	Mode HPAHeadroomMode `json:"mode,omitempty"`
-	// Percent is used when Mode is Percent.
-	// +kubebuilder:validation:Minimum=0
+	Mode ProtectionMode `json:"mode,omitempty"`
+	// Replicas is the number of extra pods protected per HPA when Mode is FixedReplicas.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10000
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+	// Percentage of current replicas protected per HPA when Mode is Percentage.
+	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1000
 	// +optional
-	Percent *int32 `json:"percent,omitempty"`
+	Percentage *int32 `json:"percentage,omitempty"`
 }
 
-// SurgeValidation controls validation of rolling-update surge during promotion.
-type SurgeValidation struct {
-	// Enabled includes the promotion rolling-update surge in peak demand.
+// PromotionPolicy controls whether demand after the candidate stage is part of
+// the approval.
+type PromotionPolicy struct {
+	// Reserve includes promotion, rollback and cleanup demand in the approval
+	// (the peak over all rollout stages). When false only the candidate stage is
+	// checked, and a promotion may later be refused by quota (R7).
 	// +kubebuilder:default=true
 	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
+	Reserve *bool `json:"reserve,omitempty"`
 }
 
 // CapacityPolicySpec defines capacity governance for a set of namespaces.
+// +kubebuilder:validation:XValidation:rule="!has(self.queueTimeout) || duration(self.queueTimeout) >= duration('1s')",message="queueTimeout must be at least 1s"
+// +kubebuilder:validation:XValidation:rule="!has(self.approvalTTL) || (duration(self.approvalTTL) >= duration('1s') && duration(self.approvalTTL) <= duration('24h'))",message="approvalTTL must be between 1s and 24h"
 type CapacityPolicySpec struct {
 	// NamespaceSelector selects the namespaces this policy governs.
-	// An empty selector matches all namespaces.
+	// An empty selector matches all namespaces. In the MVP a namespace must be
+	// governed by exactly one policy (D15).
 	NamespaceSelector metav1.LabelSelector `json:"namespaceSelector"`
 
-	// Mode is audit (report only) or enforce (queue releases that do not fit).
+	// Mode is audit (report only, no gate webhook needed: D10) or enforce
+	// (queue releases that do not fit).
 	// +kubebuilder:default=audit
 	// +optional
 	Mode EnforcementMode `json:"mode,omitempty"`
@@ -90,20 +124,21 @@ type CapacityPolicySpec struct {
 	// +optional
 	Resources ResourceValidation `json:"resources,omitempty"`
 
-	// HPAHeadroom protects production HPA scale-out capacity.
+	// HPAProtection protects production HPA scale-out capacity.
 	// +kubebuilder:default={}
 	// +optional
-	HPAHeadroom HPAHeadroomPolicy `json:"hpaHeadroom,omitempty"`
+	HPAProtection HPAProtectionPolicy `json:"hpaProtection,omitempty"`
 
-	// Surge controls promotion surge validation.
+	// Promotion controls whether post-candidate demand is reserved.
 	// +kubebuilder:default={}
 	// +optional
-	Surge SurgeValidation `json:"surge,omitempty"`
+	Promotion PromotionPolicy `json:"promotion,omitempty"`
 
 	// MaxConcurrentRollouts is the maximum number of approved or deploying
 	// managed releases per namespace.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
 	// +optional
 	MaxConcurrentRollouts int32 `json:"maxConcurrentRollouts,omitempty"`
 
@@ -112,8 +147,8 @@ type CapacityPolicySpec struct {
 	// +optional
 	QueueTimeout *metav1.Duration `json:"queueTimeout,omitempty"`
 
-	// ApprovalTTL is how long an approval (and its logical reservation) stays
-	// valid if the rollout does not start deploying.
+	// ApprovalTTL is how long an approval (and its reservation) stays valid if
+	// the rollout does not start deploying.
 	// +kubebuilder:default="10m"
 	// +optional
 	ApprovalTTL *metav1.Duration `json:"approvalTTL,omitempty"`

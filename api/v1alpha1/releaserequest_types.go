@@ -28,7 +28,10 @@ const (
 	PhaseSuperseded ReleasePhase = "Superseded"
 )
 
-// IsTerminal reports whether the phase is final (no reservation is held).
+// IsTerminal reports whether the phase is final: no new decision will be made.
+// A terminal release may still hold a reservation until its pods are gone (R2):
+// a failed promotion leaves Green running (E10). Use the ReservationReleased
+// condition, not the phase, to know whether capacity was given back.
 func (p ReleasePhase) IsTerminal() bool {
 	switch p {
 	case PhaseCompleted, PhaseFailed, PhaseExpired, PhaseCancelled, PhaseSuperseded:
@@ -77,6 +80,9 @@ const (
 	ConditionApproved          = "Approved"
 	ConditionReserved          = "Reserved"
 	ConditionCapacityConflict  = "CapacityConflict"
+	// ConditionReservationReleased is True once no pod of the release remains
+	// and its reservation was removed from the ledger.
+	ConditionReservationReleased = "ReservationReleased"
 )
 
 // WorkloadReference identifies a namespaced workload. Only apps/v1 Deployment
@@ -98,14 +104,31 @@ type WorkloadReference struct {
 
 // FlaggerReference links a ReleaseRequest to a Flagger Canary.
 type FlaggerReference struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
 	CanaryName string `json:"canaryName"`
-	// Checksum is the Flagger webhook checksum identifying the revision.
-	Checksum string `json:"checksum"`
+	// Checksum is the checksum Flagger sent to the confirm-rollout webhook. It is
+	// informational only: it often names the PREVIOUS revision (E1) and is never
+	// used as the release identity (D8, D20).
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	Checksum string `json:"checksum,omitempty"`
 }
 
-// ReleaseRequestSpec defines the desired release.
-// The spec is immutable once created except for Cancel.
-// +kubebuilder:validation:XValidation:rule="self.target == oldSelf.target && self.revision == oldSelf.revision",message="target and revision are immutable"
+// ReleaseRequestSpec defines the desired release. The whole spec is immutable
+// after creation, except cancel, which may only change from false to true (D20).
+// An approval is bound to exactly this spec and to the identity CapacityOps
+// computes from the live workload (status.identity).
+// +kubebuilder:validation:XValidation:rule="self.target == oldSelf.target",message="target is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.baseline) == has(oldSelf.baseline) && (!has(self.baseline) || self.baseline == oldSelf.baseline)",message="baseline is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.revision) == has(oldSelf.revision) && (!has(self.revision) || self.revision == oldSelf.revision)",message="revision is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.expectedIdentity) == has(oldSelf.expectedIdentity) && (!has(self.expectedIdentity) || self.expectedIdentity == oldSelf.expectedIdentity)",message="expectedIdentity is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.strategy) == has(oldSelf.strategy) && (!has(self.strategy) || self.strategy == oldSelf.strategy)",message="strategy is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.replicas) == has(oldSelf.replicas) && (!has(self.replicas) || self.replicas == oldSelf.replicas)",message="replicas is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.source) == has(oldSelf.source) && (!has(self.source) || self.source == oldSelf.source)",message="source is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.flagger) == has(oldSelf.flagger) && (!has(self.flagger) || self.flagger == oldSelf.flagger)",message="flagger is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.cancel) || !oldSelf.cancel || (has(self.cancel) && self.cancel)",message="cancel cannot be reverted"
+// +kubebuilder:validation:XValidation:rule="!has(self.source) || self.source != 'Flagger' || has(self.flagger)",message="flagger is required when source is Flagger"
 type ReleaseRequestSpec struct {
 	// Target is the workload that holds the NEW pod template (the Green side;
 	// for Flagger, the canary target Deployment).
@@ -116,17 +139,31 @@ type ReleaseRequestSpec struct {
 	// +optional
 	Baseline *WorkloadReference `json:"baseline,omitempty"`
 
-	// Revision identifies the exact release (Flagger checksum, image tag, git SHA...).
+	// Revision is a human-readable label for the release (image tag, Git SHA).
+	// It is NOT the release identity: CapacityOps computes that from the live
+	// workload specification (status.identity.revision).
 	// +kubebuilder:validation:MinLength=1
-	Revision string `json:"revision"`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Revision string `json:"revision,omitempty"`
+
+	// ExpectedIdentity pins the release to one exact workload specification.
+	// When set, CapacityOps evaluates the release only while the live target's
+	// computed identity equals this value; otherwise the release is superseded.
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	// +optional
+	ExpectedIdentity string `json:"expectedIdentity,omitempty"`
 
 	// +kubebuilder:default=BlueGreen
 	// +optional
 	Strategy ReleaseStrategy `json:"strategy,omitempty"`
 
-	// Replicas is the number of Green replicas. Defaults to the baseline's
-	// current replica count (or the target's spec.replicas if no baseline).
+	// Replicas overrides the number of Green replicas. By default CapacityOps
+	// uses the replica count the deployment tool will actually start with
+	// (for Flagger: target replicas, else primary replicas without HPA, else
+	// HPA minReplicas).
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10000
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
@@ -137,29 +174,130 @@ type ReleaseRequestSpec struct {
 	// +optional
 	Flagger *FlaggerReference `json:"flagger,omitempty"`
 
-	// Cancel requests cancellation; any reservation is released.
+	// Cancel requests cancellation. It cannot be reverted. A reservation is
+	// released once no pod of the release remains.
 	// +optional
 	Cancel bool `json:"cancel,omitempty"`
 }
 
-// QuotaEvaluation is the result for one ResourceQuota and one resource name.
-// Fits is evaluated as: Used + Reserved + Headroom + Required <= Hard.
-type QuotaEvaluation struct {
-	Quota    string              `json:"quota"`
-	Resource corev1.ResourceName `json:"resource"`
-	Hard     resource.Quantity   `json:"hard"`
-	Used     resource.Quantity   `json:"used"`
-	// Reserved is outstanding logical reservations of other releases.
-	Reserved resource.Quantity `json:"reserved"`
-	// Headroom is protected HPA growth.
-	Headroom resource.Quantity `json:"headroom"`
-	// Required is this release's peak demand.
-	Required resource.Quantity `json:"required"`
-	Fits     bool              `json:"fits"`
+// ReleaseIdentity is the deterministic identity CapacityOps computed for the release.
+type ReleaseIdentity struct {
+	// Revision hashes the canonical workload specification: pod template,
+	// rollout strategy, whether replicas is set, and tracked configuration.
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	Revision string `json:"revision"`
+	// DemandDigest hashes the effective per-pod quota charge and replica counts.
+	// It changes when LimitRange defaults, RuntimeClass overhead or replica
+	// counts change, even if the workload did not.
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	DemandDigest string `json:"demandDigest"`
 }
 
-// Reservation is a logical (bookkeeping-only) claim on namespace quota.
-// It does not prevent unmanaged workloads from consuming quota.
+// StageName names a rollout stage with its own capacity demand.
+// +kubebuilder:validation:Enum=Candidate;Validation;Promotion;Rollback;Cleanup
+type StageName string
+
+// Rollout stages, in order.
+const (
+	StageCandidate  StageName = "Candidate"
+	StageValidation StageName = "Validation"
+	StagePromotion  StageName = "Promotion"
+	StageRollback   StageName = "Rollback"
+	StageCleanup    StageName = "Cleanup"
+)
+
+// StageDemand is the additional quota charge of one rollout stage, relative to
+// the usage before the release started.
+type StageDemand struct {
+	Name StageName `json:"name"`
+	// Additional is the stage's peak additional charge, by quota resource name.
+	// +optional
+	Additional corev1.ResourceList `json:"additional,omitempty"`
+	// Reserved is true when this stage is part of the approval (policy).
+	Reserved bool `json:"reserved"`
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Description string `json:"description,omitempty"`
+}
+
+// ConstraintStatus is how one constraint and resource was treated.
+// +kubebuilder:validation:Enum=Evaluated;NotAffected;SkippedByPolicy;Unsupported;Unknown
+type ConstraintStatus string
+
+// Constraint statuses.
+const (
+	ConstraintEvaluated       ConstraintStatus = "Evaluated"
+	ConstraintNotAffected     ConstraintStatus = "NotAffected"
+	ConstraintSkippedByPolicy ConstraintStatus = "SkippedByPolicy"
+	ConstraintUnsupported     ConstraintStatus = "Unsupported"
+	ConstraintUnknown         ConstraintStatus = "Unknown"
+)
+
+// ConstraintEvaluation is the result for one capacity constraint (a quota
+// domain such as a ResourceQuota) and one resource name. For Evaluated entries:
+// Remaining = Hard - Used - Reserved - Headroom - Required, and Fits is
+// Remaining >= 0.
+type ConstraintEvaluation struct {
+	// Domain identifies the constraint, e.g. "ResourceQuota/team-a/compute".
+	// +kubebuilder:validation:MaxLength=512
+	Domain   string              `json:"domain"`
+	Resource corev1.ResourceName `json:"resource"`
+	Status   ConstraintStatus    `json:"status"`
+	// +optional
+	Hard *resource.Quantity `json:"hard,omitempty"`
+	// +optional
+	Used *resource.Quantity `json:"used,omitempty"`
+	// Reserved is outstanding reservations of other releases.
+	// +optional
+	Reserved *resource.Quantity `json:"reserved,omitempty"`
+	// Headroom is protected production HPA growth.
+	// +optional
+	Headroom *resource.Quantity `json:"headroom,omitempty"`
+	// Required is this release's outstanding peak demand.
+	// +optional
+	Required *resource.Quantity `json:"required,omitempty"`
+	// +optional
+	Remaining *resource.Quantity `json:"remaining,omitempty"`
+	// +optional
+	Fits *bool `json:"fits,omitempty"`
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// ConstraintReference names one constraint and resource.
+type ConstraintReference struct {
+	// +kubebuilder:validation:MaxLength=512
+	Domain   string              `json:"domain"`
+	Resource corev1.ResourceName `json:"resource"`
+}
+
+// FindingKind classifies a finding attached to a decision.
+// +kubebuilder:validation:Enum=Assumption;Unsupported;Invalid;Info
+type FindingKind string
+
+// Finding kinds.
+const (
+	FindingAssumption  FindingKind = "Assumption"
+	FindingUnsupported FindingKind = "Unsupported"
+	FindingInvalid     FindingKind = "Invalid"
+	FindingInfo        FindingKind = "Info"
+)
+
+// Finding is an assumption, limitation or problem behind a decision.
+type Finding struct {
+	Kind FindingKind `json:"kind"`
+	// Code is a stable machine-readable identifier, e.g. "PodLevelResources".
+	// +kubebuilder:validation:MaxLength=64
+	Code string `json:"code"`
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message"`
+}
+
+// Reservation mirrors this release's entry in the authoritative ledger
+// (CapacityPolicy status, D12). It is bookkeeping only: it does not prevent
+// unmanaged workloads from consuming quota, and it never authorizes a rollout
+// by itself.
 type Reservation struct {
 	// Resources is the outstanding reserved amount (peak demand minus what
 	// the release's own pods already consume).
@@ -185,29 +323,57 @@ type ReleaseRequestStatus struct {
 	// +optional
 	Reason string `json:"reason,omitempty"`
 
+	// ReasonCode is a stable machine-readable reason, e.g. "InsufficientQuota".
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	ReasonCode string `json:"reasonCode,omitempty"`
+
 	// TargetUID is the resolved UID of the target workload.
 	// +optional
 	TargetUID types.UID `json:"targetUID,omitempty"`
 
-	// Required is the peak additional demand of this release.
+	// Identity is the release identity CapacityOps computed (D20).
+	// +optional
+	Identity *ReleaseIdentity `json:"identity,omitempty"`
+
+	// CandidateReplicas is the number of Green pods the deployment tool starts.
+	// +optional
+	CandidateReplicas *int32 `json:"candidateReplicas,omitempty"`
+	// CandidatePodCharge is the quota charge of one Green pod, by quota resource
+	// name, after LimitRange defaults and RuntimeClass overhead.
+	// +optional
+	CandidatePodCharge corev1.ResourceList `json:"candidatePodCharge,omitempty"`
+
+	// Stages lists the additional demand of each rollout stage.
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	Stages []StageDemand `json:"stages,omitempty"`
+	// Required is the outstanding peak demand that the approval reserves
+	// (the maximum over reserved stages, minus what the release already uses).
 	// +optional
 	Required corev1.ResourceList `json:"required,omitempty"`
-	// Green is the demand of the Green replicas.
-	// +optional
-	Green corev1.ResourceList `json:"green,omitempty"`
-	// EstimatedSurge is the promotion rolling-update surge demand.
-	// +optional
-	EstimatedSurge corev1.ResourceList `json:"estimatedSurge,omitempty"`
-	// ProtectedHeadroom is the HPA growth capacity protected in the namespace.
+	// ProtectedHeadroom is the production HPA growth capacity protected in the
+	// namespace (largest value over all constraints, per resource).
 	// +optional
 	ProtectedHeadroom corev1.ResourceList `json:"protectedHeadroom,omitempty"`
-	// Available is the most constraining remaining quota per resource
-	// (hard - used - other reservations), across all ResourceQuotas.
+	// Available is the smallest remaining capacity per resource over all
+	// evaluated constraints, before this release (hard - used - reserved -
+	// headroom). Constraints are never summed.
 	// +optional
 	Available corev1.ResourceList `json:"available,omitempty"`
-	// Quotas lists per-quota per-resource results (only constraining entries).
+	// Constraints lists the result per constraint and resource.
+	// +kubebuilder:validation:MaxItems=128
 	// +optional
-	Quotas []QuotaEvaluation `json:"quotas,omitempty"`
+	Constraints []ConstraintEvaluation `json:"constraints,omitempty"`
+	// LimitingConstraint is the constraint with the least remaining capacity
+	// relative to its hard limit (the first one to fail).
+	// +optional
+	LimitingConstraint *ConstraintReference `json:"limitingConstraint,omitempty"`
+	// Findings lists assumptions, unsupported inputs and invalid inputs.
+	// Approval never implies the pods will schedule: node capacity is not evaluated.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Findings []Finding `json:"findings,omitempty"`
 
 	// +optional
 	Reservation *Reservation `json:"reservation,omitempty"`
@@ -237,9 +403,11 @@ type ReleaseRequestStatus struct {
 // +kubebuilder:resource:shortName=rr
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.target.name`
 // +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=`.spec.revision`
+// +kubebuilder:printcolumn:name="Identity",type=string,JSONPath=`.status.identity.revision`,priority=1
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Decision",type=string,JSONPath=`.status.decision`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.status.mode`
+// +kubebuilder:printcolumn:name="Limit",type=string,JSONPath=`.status.limitingConstraint.resource`,priority=1
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`,priority=0
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
