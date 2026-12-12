@@ -3,9 +3,12 @@ IMG ?= controller:latest
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
-# Safety: any target that talks to a cluster (install, deploy, run, test-e2e...)
-# only ever sees the isolated lab kubeconfig, never the user's default one.
-export KUBECONFIG := $(CURDIR)/lab/kind/out/kubeconfig
+# Safety: any target that talks to a cluster (install, deploy, run...) only ever
+# sees an isolated kubeconfig, never the user's default one. The e2e suite passes
+# its own dedicated file through CAPACITYOPS_KUBECONFIG; an inherited KUBECONFIG
+# is always overridden.
+CAPACITYOPS_KUBECONFIG ?= $(CURDIR)/lab/kind/out/kubeconfig
+export KUBECONFIG := $(CAPACITYOPS_KUBECONFIG)
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -64,8 +67,18 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet setup-envtest ## Run tests.
+test: manifests generate fmt vet setup-envtest test-lab ## Run unit and envtest tests (never an existing cluster).
+	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null \
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+
+.PHONY: test-race
+test-race: setup-envtest ## Run unit and envtest tests with the Go race detector.
+	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null \
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -race $$(go list ./... | grep -v /e2e)
+
+.PHONY: test-lab
+test-lab: ## Test the lab safety guard (no cluster needed).
+	bash lab/kind/tests/guard_test.sh
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
@@ -73,30 +86,43 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 # - KUBECTL_KUBERC=true
 # CertManager is installed by default; skip with:
 # - CERT_MANAGER_INSTALL_SKIP=true
+# The e2e suite accepts only a dedicated cluster named capacityops-test-e2e[-suffix]
+# with its own kubeconfig file (tests/utils/safety.go). It never uses the default
+# kubeconfig, the lab cluster or any other local cluster.
 KIND_CLUSTER ?= capacityops-test-e2e
+E2E_KUBECONFIG ?= $(CURDIR)/tests/e2e/out/kubeconfig
+
+.PHONY: check-e2e-cluster
+check-e2e-cluster:
+	@case "$(KIND_CLUSTER)" in \
+		capacityops-test-e2e|capacityops-test-e2e-*) ;; \
+		*) echo "refusing: KIND_CLUSTER=$(KIND_CLUSTER) is not a dedicated CapacityOps e2e cluster"; exit 1 ;; \
+	esac
 
 .PHONY: setup-test-e2e
-setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
+setup-test-e2e: check-e2e-cluster ## Set up a dedicated Kind cluster for e2e tests if it does not exist
 	@command -v $(KIND) >/dev/null 2>&1 || { \
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
+	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
+	@if $(KIND) get clusters 2>/dev/null | grep -qx "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+		$(KIND) export kubeconfig --name "$(KIND_CLUSTER)" --kubeconfig "$(E2E_KUBECONFIG)"; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
+		$(KIND) create cluster --name "$(KIND_CLUSTER)" --kubeconfig "$(E2E_KUBECONFIG)"; \
+	fi
 
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./tests/e2e/ -v -ginkgo.v
+test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on a dedicated Kind cluster.
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) E2E_KUBECONFIG=$(E2E_KUBECONFIG) \
+		CAPACITYOPS_KUBECONFIG=$(E2E_KUBECONFIG) go test -tags=e2e ./tests/e2e/ -v -ginkgo.v
 	$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e
-cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	@$(KIND) delete cluster --name $(KIND_CLUSTER)
+cleanup-test-e2e: check-e2e-cluster ## Tear down the dedicated Kind cluster used for e2e tests
+	@$(KIND) delete cluster --name "$(KIND_CLUSTER)" --kubeconfig "$(E2E_KUBECONFIG)"
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter

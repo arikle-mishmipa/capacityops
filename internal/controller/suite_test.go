@@ -6,8 +6,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -52,10 +54,17 @@ var _ = BeforeSuite(func() {
 
 	// +kubebuilder:scaffold:scheme
 
+	By("refusing to use any existing cluster")
+	Expect(refuseExistingCluster(os.Getenv)).To(Succeed())
+
 	By("bootstrapping test environment")
+	useExistingCluster := false
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
+		// Never attach to a running cluster, whatever the environment says:
+		// envtest must start its own etcd and kube-apiserver.
+		UseExistingCluster: &useExistingCluster,
 	}
 
 	// Retrieve the first found binary directory to allow running tests from IDEs
@@ -72,6 +81,16 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 })
+
+// refuseExistingCluster fails when the environment asks envtest to attach to an
+// existing cluster. These tests must only ever run against the local,
+// throw-away control plane that envtest starts.
+func refuseExistingCluster(getenv func(string) string) error {
+	if v := strings.ToLower(strings.TrimSpace(getenv("USE_EXISTING_CLUSTER"))); v != "" && v != "false" && v != "0" {
+		return fmt.Errorf("USE_EXISTING_CLUSTER=%q: refusing to run envtest against an existing cluster", v)
+	}
+	return nil
+}
 
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")

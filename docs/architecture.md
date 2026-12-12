@@ -222,14 +222,30 @@ Phase 1 confirmed that a configured but unreachable `confirm-rollout` holds the 
 | # | Decision | Reason |
 |---|---|---|
 | D1 | Gate via Flagger `confirm-rollout`, not a mutating webhook on pods | Runs before Green scale-up; Flagger retries natively; no admission-path risk to production |
-| D2 | Decisions only in the leader, per-namespace mutex, uncached reads | Simplest correct serialization; no distributed lock protocol |
+| D2 | Decisions only in the leader, per-namespace mutex, uncached reads. **Superseded for correctness by D12** (kept as a performance measure) | Simplest serialization; but leader election has no fencing |
 | D3 | Reservation stored in RR status, outstanding = required − consumed | Survives restarts; no double counting as pods appear |
-| D4 | Scoped quotas → Unsupported in v1alpha1 | Correctness over coverage; fail-closed in enforce |
+| D4 | Scoped quotas → Unsupported in v1alpha1. **Revised by D16** | Correctness over coverage; fail-closed in enforce |
 | D5 | No pod watch; quota `status.used` + periodic requeue | Low memory on small clusters |
-| D6 | Policy conflict → Unsupported | Avoids implicit precedence rules |
+| D6 | Policy conflict → Unsupported. **Revised by D15** (one policy per namespace) | Avoids implicit precedence rules |
 | D7 | Go toolchain pinned to 1.27.4 (`go 1.26.0` minimum); golangci-lint v2.15.0 | v2.13.1 cannot read Go 1.27 export data |
-| D8 | Own revision hash, not Flagger's checksum | The gate checksum identifies the previous revision (E1) |
-| D9 | `S = N_p × P_new`; `N_g` = HPA `maxReplicas` when autoscaled | Measured peaks; refusals cause long backoff |
+| D8 | Own revision hash, not Flagger's checksum. **Refined by D20** | The gate checksum identifies the previous revision (E1) |
+| D9 | `S = N_p × P_new`; `N_g` = HPA `maxReplicas` when autoscaled. **Revised by D14:** `S` kept; `N_g` is Green's actual starting replica count | Measured peaks; refusals cause long backoff |
+
+Decisions D10–D20 were approved by the project owner on 2026-12-13, after the [architecture review](reviews/architecture-review-2026-12.md). Where they change an earlier decision, the earlier row says so.
+
+| # | Decision | Reason |
+|---|---|---|
+| D10 | **Audit mode needs no gate webhook.** In audit mode CapacityOps only observes and reports; the `confirm-rollout` webhook is configured only for enforcement. | E11: a configured but unreachable gate holds rollouts, which audit mode must never do (R4) |
+| D11 | **Block or abort an incompatible new revision during an active rollout** (enforce mode), through the Flagger `rollback` hook, and never by touching the production (primary) workload. | E7: no second gate call for a mid-rollout revision; E14a: `rollback` aborts safely (R5) |
+| D12 | **`CapacityPolicy.status` is the authoritative reservation ledger.** Every ledger change is a compare-and-swap on the policy's `resourceVersion`. A ReleaseRequest in `Approved` does not authorize anything unless the ledger holds a valid reservation for it. Leader election stays, but only as a performance measure. **Supersedes the correctness claim of D2.** | client-go leader election has no fencing; two deciders could double-book (review F-03) |
+| D13 | **Keep exactly two CRDs for the MVP.** | Original brief; the ledger fits in `CapacityPolicy.status` (D12) |
+| D14 | **Production HPA protection is a policy:** `NextScaleUp` (default), `MaxReplicas`, `FixedReplicas`, `Percentage`, or `None`. It follows each HPA's real `behavior`, replica limits and disabled scale-up. `NextScaleUp` protects one scale-up step, **not** growth to `maxReplicas` for the whole rollout. Green is sized at its actual starting replica count; promotion, rollback and cleanup demand are still computed. **Revises D9.** | `MaxReplicas` for both production and Green stacked two worst cases and would queue most releases (review F-08) |
+| D15 | **A namespace is bound to exactly one CapacityPolicy in the MVP**, but the engine works on platform-neutral *constraint domains* that may span namespaces (OpenShift `ClusterResourceQuota` later). Overlapping constraints are evaluated independently, never summed. **Revises D6.** | OpenShift readiness without OpenShift dependencies |
+| D16 | **Quota scopes the engine can model are evaluated** (`Terminating`, `NotTerminating`, `BestEffort`, `NotBestEffort`, `PriorityClass`, `CrossNamespacePodAffinity`). Anything else is `Unsupported`, never ignored. **Revises D4.** | Scope matching is small and mirrors the apiserver's evaluator exactly |
+| D17 | **Placeholder pods are not implemented.** They may be studied later in an isolated test phase. No pod create/delete permission is added for them. | Production-HPA, autoscaler, scheduler and cleanup risks (architecture §11.3) |
+| D18 | **Calculation, logical reservation, admission validation and enforcement are separate layers.** Native admission policies (ValidatingAdmissionPolicy) are preferred where their guarantees suffice; they do not replace the transactional ledger. A validating admission webhook stays a future option. | Review §7.1; CEL cannot read quota usage or the ledger |
+| D19 | **Kind-based integration tests run in GitHub Actions**, with explicit limits on resources, concurrency and run time, not on the shared development machine. | Local memory is shared with other projects (review F-19) |
+| D20 | **Release identity is deterministic and computed by CapacityOps** from the canonical workload specification (pod template, strategy, replica field, tracked configuration), separate from a *demand digest* of the effective per-pod resources. The ReleaseRequest spec is immutable after creation, except `cancel` (false → true). **Refines D8.** | Approval must bind to exactly what will run (review F-04, F-05) |
 
 ## 10. Risks to resolve in Phases 2–3
 

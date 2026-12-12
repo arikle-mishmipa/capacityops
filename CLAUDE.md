@@ -1,6 +1,6 @@
 # CLAUDE.md: context for AI agents working on CapacityOps
 
-Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, results, next step) and [docs/architecture.md](docs/architecture.md) (formulas, lifecycle, Flagger contract, decisions D1–D9, risks R1–R9). Measured Flagger behaviour is in [docs/experiments/phase1](docs/experiments/phase1/README.md); several Phase 0 assumptions were wrong, so trust the measurements. Do not repeat research recorded there.
+Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, results, next step) and [docs/architecture.md](docs/architecture.md) (formulas, lifecycle, Flagger contract, decisions D1–D20, risks). The roadmap is Phases A–G (see PROJECT_STATUS); the [architecture review](docs/reviews/architecture-review-2026-12.md) explains why. Measured Flagger behaviour is in [docs/experiments/phase1](docs/experiments/phase1/README.md); several Phase 0 assumptions were wrong, so trust the measurements. Do not repeat research recorded there.
 
 ## Working rules (from the project brief)
 - Execute **one approved phase at a time**, then STOP and report. Phases are listed in PROJECT_STATUS.md.
@@ -39,7 +39,9 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 
 ## Commands
 - `make manifests generate` after any change to `api/` or to RBAC markers.
-- `make test` runs unit tests and envtest (downloads k8s 1.37 test binaries into `bin/`).
+- `make test` runs the lab-guard tests, unit tests and envtest (downloads k8s 1.37 test binaries into `bin/`). envtest never attaches to an existing cluster (`USE_EXISTING_CLUSTER` is forced off).
+- `make test-race` runs the same Go tests with the race detector.
+- `make test-e2e` needs Kind and is refused unless it targets a dedicated `capacityops-test-e2e[-suffix]` cluster with its own kubeconfig (`tests/utils/safety.go`). Do not run it on the shared development machine; Kind tests belong in GitHub Actions (D19).
 - `make lint` runs the custom golangci-lint with the logcheck plugin.
 - `make build` builds `bin/manager`.
 

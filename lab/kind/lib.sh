@@ -7,6 +7,11 @@ set -euo pipefail
 LAB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=versions.env
 source "$LAB_DIR/versions.env"
+# shellcheck source=guard.sh
+source "$LAB_DIR/guard.sh"
+# Refuse early (before any kind or kubectl call) if versions.env names any
+# cluster other than the lab cluster.
+lab_guard_name "$CLUSTER_NAME" || { echo "ERROR: refusing to continue" >&2; exit 1; }
 OUT_ROOT="$LAB_DIR/out"
 export KUBECONFIG="$OUT_ROOT/kubeconfig"
 export HELM_CACHE_HOME="$OUT_ROOT/helm/cache" HELM_CONFIG_HOME="$OUT_ROOT/helm/config" HELM_DATA_HOME="$OUT_ROOT/helm/data"
@@ -22,14 +27,17 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { local line; line="$(now) $*"; echo "$line"; if [ -n "$OUT" ]; then echo "$line" >>"$OUT/steps.log"; fi; }
 
+# guard: verify the lab kubeconfig and the API server that answers are the lab
+# cluster's (see guard.sh). Every experiment calls it before touching anything.
 guard() {
   [ -s "$KUBECONFIG" ] || die "lab kubeconfig missing; run lab/kind/up.sh"
-  local server
+  local contexts current server nodes
+  contexts="$(kubectl --kubeconfig "$KUBECONFIG" config get-contexts -o name | tr '\n' ' ')"
+  current="$(kubectl --kubeconfig "$KUBECONFIG" config current-context 2>/dev/null || true)"
   server="$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-  case "$server" in
-    https://127.0.0.1:*) ;;
-    *) die "refusing to continue: $CTX does not point at a local API server" ;;
-  esac
+  nodes="$(k get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)"
+  lab_guard_check "$CLUSTER_NAME" "$KUBECONFIG" "$OUT_ROOT/kubeconfig" "$contexts" "$current" "$server" "$nodes" ||
+    die "refusing to continue: the lab kubeconfig does not identify the lab cluster"
 }
 
 # hook <type> <http-code>: set what the recorder answers for a Flagger hook type.
@@ -43,7 +51,7 @@ wait_phase() {
   local want="$1" end=$((SECONDS + $2)) p=""
   while [ "$SECONDS" -lt "$end" ]; do
     p="$(canary_phase)"
-    if echo "$p" | grep -Eq "^($want)$"; then log "canary phase=$p"; return 0; fi
+    if grep -Eq "^($want)$" <<<"$p"; then log "canary phase=$p"; return 0; fi
     sleep 2
   done
   log "TIMEOUT waiting for phase $want (last: $p)"

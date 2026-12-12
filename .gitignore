@@ -48,8 +48,12 @@ kubeconfig
 .terraform.lock.hcl.bak
 crash.log
 
-# Lab run artifacts
+# Lab and e2e run artifacts
 lab/**/out/
+tests/e2e/out/
 
 # Workstation-specific agent notes
 CLAUDE.local.md
+
+# Unsanitized review with workstation details (the public edition is docs/reviews/architecture-review-2026-12.md)
+docs/reviews/2026-12-13-architecture-review.md

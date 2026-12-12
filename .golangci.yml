@@ -52,6 +52,12 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Table-driven tests repeat literals and long fixture lines by design.
+      - linters:
+          - goconst
+          - lll
+          - dupl
+        path: _test\.go$
     paths:
       - third_party$
       - builtin$

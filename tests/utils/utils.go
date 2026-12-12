@@ -19,16 +19,24 @@ const (
 	certmanagerVersion = "v1.21.1"
 	certmanagerURLTmpl = "https://github.com/cert-manager/cert-manager/releases/download/%s/cert-manager.yaml"
 
-	defaultKindBinary  = "kind"
-	defaultKindCluster = "kind"
+	defaultKindBinary = "kind"
 )
 
 func warnError(err error) {
 	_, _ = fmt.Fprintf(GinkgoWriter, "warning: %v\n", err)
 }
 
-// Run executes the provided command within this context
+// Run executes the provided command within this context. Every command is
+// pinned to the validated e2e target (see RequireE2ETarget): kubectl gets
+// explicit --kubeconfig/--context flags and child processes only see the
+// dedicated kubeconfig. Without a validated target nothing runs.
 func Run(cmd *exec.Cmd) (string, error) {
+	args, env, err := pinCommand(cmd.Args[0], cmd.Args[1:], os.Environ())
+	if err != nil {
+		return "", err
+	}
+	cmd.Args = append([]string{cmd.Args[0]}, args...)
+
 	dir, _ := GetProjectDir()
 	cmd.Dir = dir
 
@@ -36,7 +44,7 @@ func Run(cmd *exec.Cmd) (string, error) {
 		_, _ = fmt.Fprintf(GinkgoWriter, "chdir dir: %q\n", err)
 	}
 
-	cmd.Env = append(os.Environ(), "GO111MODULE=on")
+	cmd.Env = append(env, "GO111MODULE=on")
 	command := strings.Join(cmd.Args, " ")
 	_, _ = fmt.Fprintf(GinkgoWriter, "running: %q\n", command)
 	output, err := cmd.CombinedOutput()
@@ -123,10 +131,10 @@ func IsCertManagerCRDsInstalled() bool {
 
 // LoadImageToKindClusterWithName loads a local docker image to the kind cluster
 func LoadImageToKindClusterWithName(name string) error {
-	cluster := defaultKindCluster
-	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
-		cluster = v
+	if e2eTarget == nil {
+		return fmt.Errorf("refusing to load image: e2e target not validated")
 	}
+	cluster := e2eTarget.KindCluster
 	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
 	kindBinary := defaultKindBinary
 	if v, ok := os.LookupEnv("KIND"); ok {
@@ -157,7 +165,7 @@ func GetProjectDir() (string, error) {
 	if err != nil {
 		return wd, fmt.Errorf("failed to get current working directory: %w", err)
 	}
-	wd = strings.ReplaceAll(wd, "/test/e2e", "")
+	wd = strings.ReplaceAll(wd, "/tests/e2e", "")
 	return wd, nil
 }
 

@@ -1,20 +1,48 @@
 # CapacityOps project status
 
-Last updated: 2026-12-09 · Current phase: **Phase 1 complete; awaiting approval for Phase 2**
+Last updated: 2026-12-13 · Current phase: **Phase A complete; Phase B in progress**
 
-## Phases
+CapacityOps does **not** yet protect production. There is no reservation controller, no Flagger integration and no enforcement (see the roadmap).
+
+## Roadmap
+
+After Phase 1, the [architecture review](docs/reviews/architecture-review-2026-12.md) replaced the original Phases 2–8 with Phases A–G (approved 2026-12-13). The original phase numbers are shown for traceability.
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Environment, GitHub repo, scaffolding, architecture, CRD contract | ✅ Complete |
 | 1 | Kind lab + measure Flagger under quota (Experiment A) | ✅ Complete |
-| 2 | Operator, CRDs, capacity engine | ⏳ Not started |
-| 3 | Flagger integration, queue, logical reservations | ⏳ |
-| 4 | Security, recovery, automated acceptance tests | ⏳ |
-| 5 | Helm chart, Docker image, GitHub Actions | ⏳ |
-| 6 | Local validation, Experiments B/C, measured results | ⏳ |
-| 7 | Terraform + GKE validation (requires approval and costs) | ⏳ |
-| 8 | Final docs and published artifacts | ⏳ |
+| A | Architecture review, test-safety fixes, decisions recorded | ✅ Complete |
+| B (2) | CRD contract corrections + pure capacity engine, checked against envtest admission | ⏳ In progress |
+| C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ⏳ Not started |
+| D (3) | Flagger lifecycle; spikes on Flagger recovery paths and placeholder pods (Kind in CI) | ⏳ |
+| E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ⏳ |
+| F (6) | Observability, all of T01–T25 automated, Experiments B/C | ⏳ |
+| G (7–8) | Integration lab, GKE (approval and cost first), publication | ⏳ |
+
+## Phase A: what was done
+- **e2e safety (review F-01).** The scaffolded e2e suite no longer runs unless a dedicated cluster `capacityops-test-e2e[-suffix]` and a dedicated kubeconfig file are named explicitly (`tests/utils/safety.go`). Every `kubectl` call gets `--kubeconfig`/`--context`; child processes never see an inherited `KUBECONFIG`; `kind` refuses other cluster names. The Makefile e2e targets refuse other cluster names and write the e2e kubeconfig to `tests/e2e/out/` (git-ignored). The e2e suite was **not** run (it needs Kind).
+- **envtest isolation.** `UseExistingCluster` is forced to false; `USE_EXISTING_CLUSTER=true` aborts the suite; `make test` sets `USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null`. A spec checks that the API server has no nodes (a real cluster always has some).
+- **Lab guard (review F-02).** `lab/kind/guard.sh` accepts only the cluster `capacityops`: exact cluster name before any `kind` call, a lab kubeconfig holding exactly the context `kind-capacityops`, a local endpoint, and an API server that reports exactly the node `capacityops-control-plane`. `make test-lab` runs `lab/kind/tests/guard_test.sh` without any cluster.
+- **Decisions** D10–D20 recorded in [architecture §9](docs/architecture.md#9-key-decisions).
+- **Sanitized review** published as `docs/reviews/architecture-review-2026-12.md`. The unsanitized original stays local and git-ignored.
+
+## Phase A test results (executed 2026-12-13)
+
+| Test | Command | Result |
+|---|---|---|
+| e2e target validation (13 cases) and command pinning | `go test ./tests/utils/` | PASS |
+| e2e suite refuses without a dedicated target | `go test -tags e2e ./tests/e2e/` with no variables, and with `KIND_CLUSTER=kind` | PASS (refused before any command ran) |
+| Lab guard | `make test-lab` | PASS, 57 checks |
+| Lab guard against the other Kind clusters on the development machine (names not published) | `LAB_GUARD_EXTRA_REJECT=… bash lab/kind/tests/guard_test.sh` | PASS, 81 checks, all of them rejected |
+| envtest isolation | `make test` (envtest specs) | PASS |
+| Full suite | `make test` | PASS |
+
+## Owner decisions (2026-12-13)
+- Revised roadmap approved; Phase A before Phase B; only Phases A and B authorized.
+- Approved: audit mode without a gate webhook (D10); block or abort an incompatible new revision mid-rollout while preserving production (D11); `CapacityPolicy.status` as the authoritative ledger with `resourceVersion` compare-and-swap (D12); two CRDs (D13); HPA protection modes with `NextScaleUp` default (D14); one policy per namespace with platform-neutral constraint domains (D15); GitHub Actions for future Kind tests, with resource, concurrency and time limits (D19).
+- Placeholder pods: future isolated investigation only, no implementation and no pod permissions (D17).
+- Git history is **not** rewritten. The stopped local lab container is left untouched.
 
 ## Phase 1: what was done
 - `lab/kind`: one-node cluster `capacityops` with an isolated kubeconfig; Flagger chart and image 1.45.0 (`meshProvider=kubernetes`, no Prometheus/mesh); lab webhook recorder; watch-based recorder and report; experiments E1–E14; `run-all.sh`, `verify.py`, `down.sh`. All images pinned by digest.
@@ -42,10 +70,10 @@ Mandatory acceptance tests 1–21: **none executed** (they need the operator; Ph
 5. Failed promotion leaves Green running. Release reservations by pods, not by phase.
 6. `rollback` (abort, polled in `Progressing`) and `confirm-promotion` (hold) work as levers.
 
-## Decisions awaiting the user (proposed, recorded in architecture)
-- **D9 conservative demand:** `Required = N_g × P_new + N_p × P_new`, with `N_g` = HPA `maxReplicas` when autoscaled. Safer, but queues more releases than a `maxSurge`-based estimate.
-- **Audit mode without a gate webhook** (§7), so that a CapacityOps outage never holds audit-mode rollouts.
-- **Enforce mode aborts unapproved mid-rollout revisions** through the `rollback` webhook (R5). This is an active intervention in a running rollout.
+## Phase 1 decisions (resolved 2026-12-13)
+- D9 conservative demand: `S` kept, `N_g` revised to Green's starting replicas (D14).
+- Audit mode without a gate webhook: approved (D10).
+- Enforce mode aborts unapproved mid-rollout revisions: approved, without touching production (D11).
 
 ## Defects found and fixed in Phase 1 (lab tooling)
 - The watch recorder assumed pretty-printed JSON and captured nothing; the first baseline run was discarded.
@@ -61,7 +89,7 @@ See architecture §10 (R1–R9). Also:
 - `trackedConfigs`-driven releases not exercised.
 - Kind node is Kubernetes 1.34; client libraries are 0.37. No problem seen, but no operator ran yet.
 - Scoped quotas are `Unsupported`; mutating webhooks that change resources are undetectable.
-- The scaffolded `tests/e2e` still creates its own cluster; rewrite it in Phase 4 before using it.
+- The scaffolded `tests/e2e` is guarded (Phase A) but still only checks the metrics endpoint; rewrite it in Phase D/E before relying on it.
 
 ## Architectural deviations from the brief
 - None in scope. The calculation and identity rules written in Phase 0 were wrong in places and are corrected (above).
@@ -72,4 +100,4 @@ See architecture §10 (R1–R9). Also:
 - `69fd79a` Phase 1: Kind lab and measurements (CI: Tests run 48200416505 and Lint run 48200416469, both success)
 
 ## Next phase
-Phase 2: capacity engine (`internal/capacity`, pure, table-tested) and the ReleaseRequest/CapacityPolicy controller for direct (non-Flagger) requests. Recommended model: Opus.
+Phase B: CRD contract corrections and the pure capacity engine (no controller, no reservations).

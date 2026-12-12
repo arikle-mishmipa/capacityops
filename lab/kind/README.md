@@ -23,7 +23,7 @@ kubectl --kubeconfig lab/kind/out/kubeconfig --context kind-capacityops get cana
 
 ## Safety
 
-The lab writes its own kubeconfig to `lab/kind/out/kubeconfig`. Your default kubeconfig and other clusters are never read or changed. Scripts refuse to run unless the context points at `127.0.0.1`.
+The lab writes its own kubeconfig to `lab/kind/out/kubeconfig`. Your default kubeconfig and other clusters are never read or changed. `guard.sh` refuses to continue unless every fact identifies the lab cluster: the cluster name is exactly `capacityops` (checked before any `kind create` or `kind delete`), the lab kubeconfig holds only the context `kind-capacityops`, the endpoint is local, and the API server that answers reports exactly one node, `capacityops-control-plane`. Any other local Kind cluster is refused. `make test-lab` tests the guard without a cluster; add the names of other clusters on your machine with `LAB_GUARD_EXTRA_REJECT="a b"`.
 
 ## What is installed
 

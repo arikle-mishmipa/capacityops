@@ -33,6 +33,13 @@ var (
 // By default, kuberc is disabled to ensure consistent test behavior across different environments.
 // To skip CertManager installation, set: CERT_MANAGER_INSTALL_SKIP=true
 func TestE2E(t *testing.T) {
+	// Safety first: refuse to start unless a dedicated, disposable e2e cluster
+	// was selected explicitly (see tests/utils/safety.go and `make test-e2e`).
+	target, err := utils.RequireE2ETarget()
+	if err != nil {
+		t.Fatalf("refusing to run e2e tests: %v", err)
+	}
+	t.Logf("e2e target: cluster %s, context %s", target.KindCluster, target.Context)
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting capacityops e2e test suite\n")
 	RunSpecs(t, "e2e suite")
