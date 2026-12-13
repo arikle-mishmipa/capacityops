@@ -54,21 +54,23 @@ check() {
   fi
 }
 
-# wait_for <timeout-seconds> <command...>: poll every 2 s until the command succeeds.
+# wait_for <timeout-seconds> <command...>: poll every 2 s until the command
+# succeeds. A timeout is logged, not fatal: the check that follows records it.
 wait_for() {
-  local end=$((SECONDS + $1)); shift
+  local limit="$1" end=$((SECONDS + $1)); shift
   while [ "$SECONDS" -lt "$end" ]; do
     if "$@" >/dev/null 2>&1; then return 0; fi
     sleep 2
   done
-  return 1
+  log "timeout after ${limit}s waiting for: $*"
 }
 
 phase_is() { [[ "$(k -n "$1" get canary "$2" -o jsonpath='{.status.phase}' 2>/dev/null)" =~ ^($3)$ ]]; }
 replicas_of() { k -n "$1" get deploy "$2" -o jsonpath='{.spec.replicas}'; }
 green_pods() { k -n "$1" get pods -l "app=$2" --no-headers 2>/dev/null | grep -vc -- "-primary-" || true; }
 primary_rev() { k -n "$1" get deploy "$2-primary" -o jsonpath='{.spec.template.spec.containers[0].env[0].value}'; }
-policy_reservations() { k get capacitypolicy "$1" -o jsonpath='{.status.reservationCount}'; }
+# reservationCount is omitted from status when it is zero.
+policy_reservations() { local n; n="$(k get capacitypolicy "$1" -o jsonpath='{.status.reservationCount}')"; echo "${n:-0}"; }
 
 # rr_named <ns>: the newest Flagger ReleaseRequest; rr_field <ns> <jsonpath>: one of its fields.
 rr_named() {

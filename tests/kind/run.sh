@@ -66,7 +66,7 @@ k01_baseline() { # T01, AT1, AT12: sufficient quota, full rollout, reservation r
   app $ns $app_name v1 100m
   k -n $ns rollout status deploy/$app_name --timeout=120s
   canary $ns $app_name 6
-  wait_for 180 phase_is $ns $app_name Initialized || log "canary did not initialize"
+  wait_for 180 phase_is $ns $app_name Initialized
   snap $ns k01-initialized
   set_rev $ns $app_name v2
   wait_for 90 rr_phase_is $ns "Approved|Deploying|Completed"
@@ -177,7 +177,7 @@ EOF
   app "$1" db s1 50m data
   k -n "$1" rollout status deploy/db --timeout=180s
   canary "$1" db 2
-  wait_for 180 phase_is "$1" db Initialized || log "canary $1/db did not initialize"
+  wait_for 180 phase_is "$1" db Initialized
 }
 
 k07_storage_enforce() { # S02, S13: CPU fits, storage blocks the Blue/Green release.
