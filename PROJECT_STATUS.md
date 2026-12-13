@@ -483,12 +483,12 @@ See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
 - `d7d513b` docs: record Phase 1 CI results
 - `b36f5ad` Phase A: test-safety fixes, approved decisions, sanitized review (local, **not pushed**)
 - `d01dab6` Phase B: CRD contract corrections and pure capacity engine (local, **not pushed**)
-- Phase C: reservation ledger, release controller and crash recovery (local, **not pushed**; see `git log`)
+- `821eb6d` Phase C: reservation ledger, release controller and crash recovery (local, **not pushed**)
 
 ## Rollback (non-destructive)
 Nothing from Phases A–C is pushed, and no cluster has these CRDs installed. Prefer methods that keep history:
-- **Undo Phase C, keep a record:** `git revert <Phase C commit>`. The ledger fields are additive status fields, so reverting needs no migration.
-- **Keep Phase C aside and continue from Phase B:** `git switch -c phase-c-attempt` (keeps the work on a branch), then `git switch main` and `git revert <Phase C commit>`. Alternatively, continue on a new branch from `d01dab6`: `git switch -c next d01dab6`.
+- **Undo Phase C, keep a record:** `git revert 821eb6d`. The ledger fields are additive status fields, so reverting needs no migration.
+- **Keep Phase C aside and continue from Phase B:** `git switch -c phase-c-attempt` (keeps the work on a branch), then `git switch main` and `git revert 821eb6d`. Alternatively, continue on a new branch from `d01dab6`: `git switch -c next d01dab6`.
 - **Inspect without changing anything:** `git worktree add ../capacityops-phase-b d01dab6`.
 - If an installation ever exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21, architecture §6.9).
 
