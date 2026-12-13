@@ -5,8 +5,11 @@ Copyright 2026 arikle-mishmipa.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // EnforcementMode controls what CapacityOps does when a release does not fit.
@@ -154,6 +157,130 @@ type CapacityPolicySpec struct {
 	ApprovalTTL *metav1.Duration `json:"approvalTTL,omitempty"`
 }
 
+// MaxLedgerEntries bounds the reservation ledger of one CapacityPolicy. The
+// schema enforces it too, so a status write can never exceed it.
+const MaxLedgerEntries = 256
+
+// ReservationState is the lifecycle state of a ledger reservation.
+// +kubebuilder:validation:Enum=Reserved;Active;Releasing
+type ReservationState string
+
+const (
+	// ReservationReserved: approved, but no pod of the release exists yet
+	// (unclaimed). It lapses at ExpiresAt.
+	ReservationReserved ReservationState = "Reserved"
+	// ReservationActive: pods of the release were observed (claimed). It never
+	// lapses by time; it is released only after cleanup is verified.
+	ReservationActive ReservationState = "Active"
+	// ReservationReleasing: the owner ended (terminal phase, deleted, policy
+	// deleted). The entry still counts against capacity until no pod of the
+	// release remains, then it is removed.
+	ReservationReleasing ReservationState = "Releasing"
+)
+
+// ReservationOwner identifies the ReleaseRequest that owns a reservation.
+type ReservationOwner struct {
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:MaxLength=253
+	Name string    `json:"name"`
+	UID  types.UID `json:"uid"`
+}
+
+// ReservedWorkload identifies a workload of a reservation.
+type ReservedWorkload struct {
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// +optional
+	UID types.UID `json:"uid,omitempty"`
+}
+
+// ReservedPodScope holds the pod attributes that quota scopes select on.
+type ReservedPodScope struct {
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+	// +optional
+	BestEffort bool `json:"bestEffort,omitempty"`
+	// +optional
+	Terminating bool `json:"terminating,omitempty"`
+	// +optional
+	CrossNamespaceAffinity bool `json:"crossNamespaceAffinity,omitempty"`
+}
+
+// ReservationEvidence records the capacity decision behind a reservation.
+type ReservationEvidence struct {
+	Decision Decision `json:"decision"`
+	// +kubebuilder:validation:MaxLength=64
+	ReasonCode string `json:"reasonCode"`
+	// +optional
+	Limiting *ConstraintReference `json:"limiting,omitempty"`
+	// LimitingRemaining is the capacity left on the limiting constraint after
+	// this release.
+	// +optional
+	LimitingRemaining *resource.Quantity `json:"limitingRemaining,omitempty"`
+	EvaluatedAt       metav1.Time        `json:"evaluatedAt"`
+}
+
+// LedgerReservation is one entry of the authoritative reservation ledger (D12).
+// It is logical bookkeeping between CapacityOps-managed releases: it does NOT
+// hold Kubernetes quota, and unmanaged workloads can still consume the capacity
+// it accounts for.
+type LedgerReservation struct {
+	// ID is "rr-<request UID>". A request UID is never reused, so a recreated
+	// request with the same name gets a new entry.
+	// +kubebuilder:validation:MaxLength=80
+	ID      string           `json:"id"`
+	Request ReservationOwner `json:"request"`
+	// PolicyUID and PolicyGeneration identify the policy version the decision used.
+	PolicyUID        types.UID        `json:"policyUID"`
+	PolicyGeneration int64            `json:"policyGeneration"`
+	Target           ReservedWorkload `json:"target"`
+	// +optional
+	Baseline *ReservedWorkload `json:"baseline,omitempty"`
+	Strategy ReleaseStrategy   `json:"strategy"`
+	Identity ReleaseIdentity   `json:"identity"`
+	// Domains are the stable IDs of the constraint domains (quotas) the release
+	// was evaluated against. Evidence only: pods are charged to every domain
+	// covering their namespace, so accounting matches by namespace and scope.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Domains []string `json:"domains,omitempty"`
+	// +optional
+	PodScope *ReservedPodScope `json:"podScope,omitempty"`
+	// PodCharge is the quota charge of one new-template pod.
+	// +optional
+	PodCharge corev1.ResourceList `json:"podCharge,omitempty"`
+	// Peak is the reserved peak over all reserved rollout stages.
+	// +optional
+	Peak corev1.ResourceList `json:"peak,omitempty"`
+	// AttributablePods caps how many of the target's pods of this revision
+	// offset Peak: the pods the plan creates on the target (BlueGreen: Green's
+	// planned replicas; RollingUpdate: the replaced production pods). Pods
+	// beyond it are unplanned growth: in quota usage, not covered by the plan.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	AttributablePods int32 `json:"attributablePods,omitempty"`
+	// Outstanding is Peak minus the charge of the release's own pods that
+	// already exist (and are therefore in quota usage), floored at zero. Other
+	// releases' evaluations count Outstanding, never Peak.
+	// +optional
+	Outstanding corev1.ResourceList `json:"outstanding,omitempty"`
+	State       ReservationState    `json:"state"`
+	CreatedAt   metav1.Time         `json:"createdAt"`
+	// ExpiresAt applies only to Reserved (unclaimed) entries.
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+	// +optional
+	ClaimedAt *metav1.Time `json:"claimedAt,omitempty"`
+	// +optional
+	ReleasingSince *metav1.Time `json:"releasingSince,omitempty"`
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	ReleaseReason string              `json:"releaseReason,omitempty"`
+	Evidence      ReservationEvidence `json:"evidence"`
+}
+
 // CapacityPolicyStatus defines the observed state of CapacityPolicy.
 type CapacityPolicyStatus struct {
 	// +optional
@@ -161,6 +288,22 @@ type CapacityPolicyStatus struct {
 	// MatchedNamespaces is the number of namespaces currently selected.
 	// +optional
 	MatchedNamespaces int32 `json:"matchedNamespaces,omitempty"`
+	// ConflictingNamespaces lists (up to 16) selected namespaces that another
+	// policy also selects. No reservation is made in them (D15).
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ConflictingNamespaces []string `json:"conflictingNamespaces,omitempty"`
+	// ReservationCount is the number of ledger entries.
+	// +optional
+	ReservationCount int32 `json:"reservationCount,omitempty"`
+	// Reservations is the authoritative reservation ledger (D12). Only
+	// CapacityOps writes it, always with a compare-and-swap on the policy's
+	// resourceVersion. A ReleaseRequest is authorized only by a matching entry here.
+	// +listType=map
+	// +listMapKey=id
+	// +kubebuilder:validation:MaxItems=256
+	// +optional
+	Reservations []LedgerReservation `json:"reservations,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -173,6 +316,7 @@ type CapacityPolicyStatus struct {
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Namespaces",type=integer,JSONPath=`.status.matchedNamespaces`
 // +kubebuilder:printcolumn:name="MaxConcurrent",type=integer,JSONPath=`.spec.maxConcurrentRollouts`
+// +kubebuilder:printcolumn:name="Reservations",type=integer,JSONPath=`.status.reservationCount`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // CapacityPolicy is the Schema for the capacitypolicies API.

@@ -35,7 +35,7 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 ## Layout
 (Lab: `lab/kind` holds the reproducible Flagger experiments, see its README.)
 
-`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` serialized admission · `internal/controller` reconcilers · `internal/integrations/flagger` webhook adapter · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration · `docs/`.
+`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` ledger (CAS store, binding, snapshot, authorization) · `internal/controller` reconcilers · `internal/integrations/flagger` webhook adapter · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration · `docs/`.
 
 ## Commands
 - `make manifests generate` after any change to `api/` or to RBAC markers.
@@ -49,4 +49,11 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 - Kubebuilder markers drive CRDs. Keep optional durations as `*metav1.Duration`, and nested defaulted structs with `+kubebuilder:default={}`. Otherwise server-side defaults never apply (this bug was caught by a test in Phase 0).
 - `internal/capacity` stays pure: no client calls, no clock, deterministic output. Unit test it table-driven. Any change to pod charging or quota fit must keep the envtest admission-parity suite (`internal/controller/quota_parity_test.go`) green; it compares the engine with the real kube-apiserver admission chain. Engine formulas are in architecture §5.
 - Decision code must fail closed: on any doubt return `Unknown`/`Unsupported`, never `Fits`.
+- Ledger rules (architecture §6, D12, D21–D28):
+  - Every ledger write goes through `reservation.Store` (`Apply`, or `ApplyAll` for existing entries) with the policy's `resourceVersion`. Never use an unconditional patch on `CapacityPolicy.status`.
+  - Decisions read through the uncached `APIReader`. The cache only triggers reconciles.
+  - Only `reservation.Authorize` authorizes; ReleaseRequest status never does.
+  - Active entries never expire; release only through `ReleaseSafe`.
+  - Phase transitions must be legal in `legalTransitions` (`internal/controller/releaserequest_status.go`).
+- Phase C envtest specs are named C01–C25 / AT* / T25 (`internal/controller/ledger_*_test.go`). Run them alone with `-ginkgo.focus "Phase C"`. Put `-timeout` and other `go test` flags **before** `-ginkgo.*` flags. Ginkgo refuses `go test -count>1`, so repeat runs with a shell loop. envtest has no quota controller: tests subtract usage after deleting pods, but pod creation is charged by the real admission plugin.
 - Commit messages are imperative and scoped (e.g. `capacity: add sidecar-aware pod demand`).

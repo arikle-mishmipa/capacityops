@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -25,6 +26,7 @@ import (
 
 	capacityv1alpha1 "github.com/arikle-mishmipa/capacityops/api/v1alpha1"
 	"github.com/arikle-mishmipa/capacityops/internal/controller"
+	"github.com/arikle-mishmipa/capacityops/internal/reservation"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -170,11 +172,30 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Decisions read through the uncached API reader (linearizable reads); the
+	// cached client only serves watches. The ledger is written with
+	// compare-and-swap, so correctness does not depend on leader election (D12).
+	store := &reservation.Store{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient()}
+	recorder := mgr.GetEventRecorder("capacityops")
 	if err := (&controller.ReleaseRequestReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Clock:     clock.RealClock{},
+		Recorder:  recorder,
+		Store:     store,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "releaserequest")
+		os.Exit(1)
+	}
+	if err := (&controller.CapacityPolicyReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Clock:     clock.RealClock{},
+		Recorder:  recorder,
+		Store:     store,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "capacitypolicy")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

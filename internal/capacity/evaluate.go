@@ -30,6 +30,7 @@ const (
 	codeUnsupportedResource  = "UnsupportedQuotaResource"
 	codeReplicaSetQuota      = "ReplicaSetCountQuota"
 	codeQuotaStatusUnknown   = "QuotaStatusUnknown"
+	codeCandidateBeyondPlan  = "CandidateBeyondPlan"
 )
 
 // admissionRejectMsg prefixes constraint messages for pods admission would refuse.
@@ -74,14 +75,14 @@ func Evaluate(in Input) Result {
 	// Rollout stages.
 	res.CandidateReplicas = rel.CandidateReplicas
 	res.Stages = stages(in.Policy, rel, cand.Usage, baselineExtra)
-	peak := corev1.ResourceList{}
-	for _, s := range res.Stages {
-		if s.Reserved {
-			maxInto(peak, s.Additional)
-		}
+	res.AttributableCandidatePods, res.AttributablePromotedPods = AttributablePods(rel, baselineExtra)
+	res.Required = Outstanding(Peak(res.Stages), cand.Usage,
+		min(rel.ExistingCandidatePods, res.AttributableCandidatePods)+min(rel.ExistingPromotedPods, res.AttributablePromotedPods))
+	if rel.Strategy == StrategyBlueGreen && rel.ExistingCandidatePods > rel.CandidateReplicas {
+		res.Findings = append(res.Findings, Finding{Kind: FindingAssumption, Code: codeCandidateBeyondPlan,
+			Message: fmt.Sprintf("Green runs %d pods but the plan reserved %d; the extra pods are in quota usage and do not reduce the remaining demand",
+				rel.ExistingCandidatePods, rel.CandidateReplicas)})
 	}
-	consumed := scaled(cand.Usage, int64(rel.ExistingCandidatePods)+int64(rel.ExistingPromotedPods))
-	res.Required = subFloorZero(peak, consumed)
 	res.Identity = Identity{
 		Revision:     RevisionIdentity(rel.Workload),
 		DemandDigest: demandDigest(cand.Usage, baseUsage, cand.Scope, rel.CandidateReplicas, rel.BaselineReplicas, rel.Strategy),

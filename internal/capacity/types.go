@@ -327,6 +327,10 @@ type Result struct {
 	Stages         []Stage
 	// Required is the outstanding peak over reserved stages.
 	Required corev1.ResourceList
+	// AttributableCandidatePods and AttributablePromotedPods cap how many
+	// existing pods of the release offset the peak (see AttributablePods).
+	AttributableCandidatePods int32
+	AttributablePromotedPods  int32
 	// ProtectedHeadroom is the largest protected headroom per resource over all
 	// evaluated domains.
 	ProtectedHeadroom corev1.ResourceList

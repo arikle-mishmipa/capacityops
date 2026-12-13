@@ -40,6 +40,14 @@ spec:
       name: Limit
       priority: 1
       type: string
+    - jsonPath: .status.queuePosition
+      name: Queue
+      priority: 1
+      type: integer
+    - jsonPath: .status.reservation.state
+      name: Reservation
+      priority: 1
+      type: string
     - jsonPath: .status.reason
       name: Reason
       type: string
@@ -510,6 +518,12 @@ spec:
                   ProtectedHeadroom is the production HPA growth capacity protected in the
                   namespace (largest value over all constraints, per resource).
                 type: object
+              queuePosition:
+                description: |-
+                  QueuePosition is the 1-based position among this namespace's waiting
+                  requests (FIFO by creation time, then name, then UID).
+                format: int32
+                type: integer
               queuedAt:
                 format: date-time
                 type: string
@@ -535,10 +549,32 @@ spec:
               reservation:
                 description: |-
                   Reservation mirrors this release's entry in the authoritative ledger
-                  (CapacityPolicy status, D12). It is bookkeeping only: it does not prevent
-                  unmanaged workloads from consuming quota, and it never authorizes a rollout
-                  by itself.
+                  (CapacityPolicy status, D12). It is a copy for humans: it never authorizes a
+                  rollout by itself, and it does not prevent unmanaged workloads from
+                  consuming quota.
                 properties:
+                  expiresAt:
+                    format: date-time
+                    type: string
+                  id:
+                    description: ID is the ledger entry ID.
+                    maxLength: 80
+                    type: string
+                  peak:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: Peak is the reserved peak over the reserved rollout
+                      stages.
+                    type: object
+                  policy:
+                    description: Policy is the CapacityPolicy whose ledger holds the
+                      entry.
+                    maxLength: 253
+                    type: string
                   reservedAt:
                     format: date-time
                     type: string
@@ -553,6 +589,14 @@ spec:
                       Resources is the outstanding reserved amount (peak demand minus what
                       the release's own pods already consume).
                     type: object
+                  state:
+                    description: ReservationState is the lifecycle state of a ledger
+                      reservation.
+                    enum:
+                    - Reserved
+                    - Active
+                    - Releasing
+                    type: string
                 type: object
               stages:
                 description: Stages lists the additional demand of each rollout stage.

@@ -85,6 +85,36 @@ const (
 	ConditionReservationReleased = "ReservationReleased"
 )
 
+// Reason codes set by the ReleaseRequest controller (status.reasonCode and
+// condition reasons), in addition to the capacity engine's reason codes. They
+// form a bounded set and may be used as metric labels.
+const (
+	ReasonNoPolicy              = "NoPolicy"
+	ReasonPolicyConflict        = "PolicyConflict"
+	ReasonQueuedBehind          = "QueuedBehind"
+	ReasonConcurrencyLimit      = "ConcurrencyLimit"
+	ReasonLedgerFull            = "LedgerFull"
+	ReasonQueueTimeout          = "QueueTimeout"
+	ReasonApprovalExpired       = "ApprovalExpired"
+	ReasonCancelled             = "Cancelled"
+	ReasonSuperseded            = "Superseded"
+	ReasonTargetMismatch        = "TargetMismatch"
+	ReasonTargetNotFound        = "TargetNotFound"
+	ReasonDuplicateRequest      = "DuplicateRequest"
+	ReasonReserved              = "Reserved"
+	ReasonRolloutStarted        = "RolloutStarted"
+	ReasonRolloutQuiescent      = "RolloutQuiescent"
+	ReasonAuditMode             = "AuditMode"
+	ReasonApprovalRevoked       = "ApprovalRevoked"
+	ReasonBindingChanged        = "BindingChanged"
+	ReasonCapacityConflict      = "CapacityConflict"
+	ReasonNoConflict            = "NoConflict"
+	ReasonReservationLost       = "ReservationLost"
+	ReasonReleaseNotSafeYet     = "PodsRemain"
+	ReasonReservationReleased   = "Released"
+	ReasonApprovalWithoutLedger = "ApprovalWithoutReservation"
+)
+
 // WorkloadReference identifies a namespaced workload. Only apps/v1 Deployment
 // is supported in v1alpha1.
 type WorkloadReference struct {
@@ -295,16 +325,31 @@ type Finding struct {
 }
 
 // Reservation mirrors this release's entry in the authoritative ledger
-// (CapacityPolicy status, D12). It is bookkeeping only: it does not prevent
-// unmanaged workloads from consuming quota, and it never authorizes a rollout
-// by itself.
+// (CapacityPolicy status, D12). It is a copy for humans: it never authorizes a
+// rollout by itself, and it does not prevent unmanaged workloads from
+// consuming quota.
 type Reservation struct {
+	// ID is the ledger entry ID.
+	// +kubebuilder:validation:MaxLength=80
+	// +optional
+	ID string `json:"id,omitempty"`
+	// Policy is the CapacityPolicy whose ledger holds the entry.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Policy string `json:"policy,omitempty"`
+	// +optional
+	State ReservationState `json:"state,omitempty"`
 	// Resources is the outstanding reserved amount (peak demand minus what
 	// the release's own pods already consume).
 	// +optional
 	Resources corev1.ResourceList `json:"resources,omitempty"`
+	// Peak is the reserved peak over the reserved rollout stages.
+	// +optional
+	Peak corev1.ResourceList `json:"peak,omitempty"`
 	// +optional
 	ReservedAt *metav1.Time `json:"reservedAt,omitempty"`
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 }
 
 // ReleaseRequestStatus defines the observed state of ReleaseRequest.
@@ -378,6 +423,10 @@ type ReleaseRequestStatus struct {
 	// +optional
 	Reservation *Reservation `json:"reservation,omitempty"`
 
+	// QueuePosition is the 1-based position among this namespace's waiting
+	// requests (FIFO by creation time, then name, then UID).
+	// +optional
+	QueuePosition *int32 `json:"queuePosition,omitempty"`
 	// +optional
 	QueuedAt *metav1.Time `json:"queuedAt,omitempty"`
 	// +optional
@@ -408,6 +457,8 @@ type ReleaseRequestStatus struct {
 // +kubebuilder:printcolumn:name="Decision",type=string,JSONPath=`.status.decision`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.status.mode`
 // +kubebuilder:printcolumn:name="Limit",type=string,JSONPath=`.status.limitingConstraint.resource`,priority=1
+// +kubebuilder:printcolumn:name="Queue",type=integer,JSONPath=`.status.queuePosition`,priority=1
+// +kubebuilder:printcolumn:name="Reservation",type=string,JSONPath=`.status.reservation.state`,priority=1
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`,priority=0
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

@@ -1,8 +1,8 @@
 # CapacityOps project status
 
-Last updated: 2026-12-13 · Current phase: **Phases A and B complete (local commits, not pushed); Phase C awaits approval**
+Last updated: 2026-12-13 · Current phase: **Phases A, B and C complete (local commits, not pushed); Phase D awaits approval**
 
-CapacityOps does **not** yet protect production. It has a verified capacity calculation engine, but no reservation ledger, no release controller logic, no Flagger integration and no enforcement (see the roadmap).
+CapacityOps does **not** yet protect production. It has a verified capacity engine, an authoritative reservation ledger and a release controller for directly submitted ReleaseRequests. It has no Flagger gate and no admission enforcement, and its reservations are logical: they hold no Kubernetes quota (see the roadmap).
 
 ## Roadmap
 
@@ -14,11 +14,242 @@ After Phase 1, the [architecture review](docs/reviews/architecture-review-2026-1
 | 1 | Kind lab + measure Flagger under quota (Experiment A) | ✅ Complete |
 | A | Architecture review, test-safety fixes, decisions recorded | ✅ Complete |
 | B (2) | CRD contract corrections + pure capacity engine, checked against envtest admission | ✅ Complete |
-| C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ⏳ Not started |
+| C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ✅ Complete |
 | D (3) | Flagger lifecycle; spikes on Flagger recovery paths and placeholder pods (Kind in CI) | ⏳ |
 | E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ⏳ |
 | F (6) | Observability, all of T01–T25 automated, Experiments B/C | ⏳ |
 | G (7–8) | Integration lab, GKE (approval and cost first), publication | ⏳ |
+
+## Phase C: what was done
+
+**What CapacityOps can and cannot do after Phase C.**
+
+It can:
+- approve, queue, revoke, expire, cancel and supersede directly submitted ReleaseRequests;
+- record every approval as a reservation in an authoritative ledger written with compare-and-swap;
+- keep competing CapacityOps-managed releases from double-booking quota;
+- recover from a crash at any step.
+
+It does **not**:
+- gate Flagger (Phase D);
+- enforce anything at admission (Phase E);
+- hold real quota. A reservation is logical: unmanaged workloads can still consume the capacity, and CapacityOps only detects and reports that.
+
+It therefore **does not protect production yet**.
+
+### Ledger and API (`api/v1alpha1`, regenerated)
+- **`CapacityPolicy.status`**:
+  - `reservations` is the ledger: a list keyed by `id`, at most 256 entries, with the fields in [architecture §6.1](docs/architecture.md#61-ledger-d12).
+  - Also new: `reservationCount`, `conflictingNamespaces`, and the conditions `LedgerHealthy` and `NamespaceConflict`.
+  - Printer column `Reservations`.
+- **`ReleaseRequest.status`**:
+  - `queuePosition` is new;
+  - the reservation mirror gains `id`, `policy`, `state`, `peak` and `expiresAt`;
+  - new reason codes (architecture §4);
+  - printer columns `Queue` and `Reservation` (wide).
+
+### Code
+- **`internal/reservation`** (new):
+  - `ledger.go` (pure): entry lookup across policies, the authorization rule `Authorize`, `ReleaseSafe`, outstanding refresh, queue order and position.
+  - `binding.go`: one-policy-per-namespace resolution, failing closed.
+  - `snapshot.go`: uncached snapshot loading (pods before quotas) and rollout observation without the request.
+  - `store.go`: `Apply` (one compare-and-swap per decision, finalizer first, size bound, binding check after the write), `ApplyAll` (batched sweep) and `Retry` (bounded, jittered, recomputes every attempt). Test hooks simulate crashes.
+- **`internal/capacity`**:
+  - `accounting.go`: `Peak`, `Outstanding`, `AttributablePods`.
+  - The result now carries attributable pod counts.
+  - New finding `CandidateBeyondPlan`.
+- **`internal/controller`**:
+  - The ReleaseRequest controller was rewritten: state machine, queue, expiry, revocation, conflict reporting, audit and enforce outcomes.
+  - New CapacityPolicy controller: policy status and the orphan and deletion sweeper.
+  - Watches on quotas, LimitRanges, HPAs, Deployments, Namespaces, policies and queue neighbours.
+- **`cmd/main.go`**: wires the store (uncached reader, CAS writer), the event recorder and the real clock.
+- **RBAC** (generated): see architecture §8.
+  - Removed: `releaserequests` create, update, patch and delete, and `releaserequests/finalizers`.
+  - Added: `capacitypolicies` update and `capacitypolicies/finalizers` update, for the ledger finalizer only; RuntimeClass read; `events.k8s.io` create and patch.
+  - No write on any workload.
+
+### Defects found and fixed during Phase C
+1. **Unplanned Green growth cancelled the promotion reservation (C24).** The fix caps the pods that may offset a reservation at the planned count (`attributablePods`, D25) and adds `CandidateBeyondPlan`.
+2. **Premature release (C13b).** A `Releasing` entry with a rollout still running was withdrawn when its policy was deleted. Such entries are now kept until `ReleaseSafe`.
+3. **Illegal transition `Deploying → Requested`** after a deleted policy's entry was released. Such a request now completes if the rollout finished, otherwise it waits.
+4. **The sweeper made one compare-and-swap per entry.** Sweeping a full ledger took 52 s. It is now batched (D28) and takes 11 s.
+5. **The deleting policy refused entry updates**, so entries could not be marked `Releasing`. In-place updates are now allowed; new entries are still refused.
+6. **Test issues:**
+   - usage was double-charged, because envtest's real quota admission already charges pods;
+   - the API server defaults `spec.replicas` to 1;
+   - several scenario expectations were wrong and were corrected against the arithmetic, not loosened.
+
+## Phase C test results (executed 2026-12-13, macOS arm64, envtest k8s 1.37.0)
+
+No Kind cluster, no Docker container and no existing cluster was used. Every envtest run started its own etcd and kube-apiserver (`USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null`) and stopped them afterwards. No GitHub Actions run, no push.
+
+| Test | Command | Result |
+|---|---|---|
+| Whole envtest suite (CRD schema and CEL validation, 32 admission parity cases, 38 Phase C specs, Phase A isolation checks) | `go test ./internal/... -v` | **PASS, 112 of 112 specs** |
+| Phase C specs only | `go test ./internal/controller/ -ginkgo.focus "Phase C"` | PASS, 38 of 38 |
+| Concurrency specs repeated (C01, C02, C03, C04, C13b, C22, T25), with the race detector | shell loop of 10 × `go test -race -count=1 ./internal/controller/ -ginkgo.focus '…'` (random seeds) | **PASS 10/10**, 0 data races. That is 80 C01 iterations and 30 two-manager T25 iterations. |
+| Engine unit tests | `go test ./internal/capacity/` | PASS (31 tests, 200 runs including subtests) |
+| Ledger unit tests | `go test ./internal/reservation/` | PASS (8 tests, 26 runs) |
+| State-machine unit tests | `go test ./internal/controller/ -run 'TestTransition\|TestSetPhase'` | PASS |
+| Lab guard | `make test` → `test-lab` | PASS, 57 checks |
+| Full suite | `make test` | PASS |
+| Race detector, whole suite | `make test-race` | PASS, no races |
+| Lint | `make lint` | PASS, 0 issues; 11 findings in new code were fixed, no rule relaxed |
+| Build | `make build` | PASS |
+| e2e (Kind) | `make test-e2e` | NOT RUN (Kind belongs in GitHub Actions, D19) |
+
+**Coverage.**
+- Per package from `make test`: `internal/capacity` 96.3%, `internal/controller` 81.4%, `internal/reservation` 19.5% from its own unit tests.
+- With all `internal` tests counted together (`-coverpkg=./internal/...`): `internal/capacity` 97.0%, `internal/controller` 82.1%, `internal/reservation` 80.8%, total 88.4%.
+- `cmd` and `api` have no tests.
+
+**Local resource impact.**
+- Memory was sampled every 5 s with `memory_pressure` during all Phase C work (446 samples). Free memory was 35% at the start, **32% at the lowest** and 44% at the end.
+- envtest used about 0.5–1 GB while running and nothing afterwards; no envtest process was left running.
+- No container, cluster, Docker setting, kubeconfig or other project was touched. The stopped lab container was left alone.
+
+### Concurrency and recovery tests C01–C25 (envtest: real kube-apiserver and etcd)
+
+| ID | Test | Result |
+|---|---|---|
+| C01 | two requests that each fit alone but not together; 2 clients, 24 concurrent reconciles, 8 iterations per run | PASS: exactly one entry and one authorization every time |
+| C02 | 6 requests in 3 namespaces under one policy, all fit, 2 clients concurrently | PASS: 6 entries, no duplicates |
+| C03 | 10 concurrent and 5 repeated reconciles of one request | PASS: one entry; repeated reconciles write nothing (resourceVersions unchanged) |
+| C04 | a rival entry written just before the CAS (forced 409) | PASS: re-read, recomputed, request `Queued` |
+| C05 | crash after the ledger write, before the status write | PASS: the next reconcile completes the status; no duplicate |
+| C06 | restart with 3 active reservations | PASS: nothing rewritten; authorization re-derived |
+| C07 | cancellation of an unused reservation, also with a crash in between | PASS |
+| C08 | expiry of an unused reservation at `approvalTTL` (fake clock), also with a crash in between | PASS |
+| C09 | an active reservation past its TTL | PASS: kept, still authorized |
+| C10 | queued request approved after a quota increase; C10b: a raise only in `spec.hard` is not counted until synced | PASS |
+| C10/C07 (watch) | same, driven only by watches in a real manager; cancelling the holder admits the next request | PASS |
+| C11 | forged `Approved` status without an entry; newer revision | PASS: not authorized; `Superseded` |
+| C12 | request recreated with the same name, new UID | PASS: new entry; the sweeper releases the old one |
+| C13 | policy changes: stricter HPA protection, switch to audit | PASS: unclaimed entry revoked, active one kept with `CapacityConflict`, the old generation authorizes nothing |
+| C13b | policy deleted with an active reservation | PASS: finalizer holds the ledger; released after the pods are gone; request `Completed` |
+| C14 | unmanaged pods consume reserved capacity | PASS: unclaimed approval revoked, active one flagged; the API server still admits the unmanaged pods (logical reservation) |
+| C15 | audit mode | PASS: reported, never a ledger entry or finalizer |
+| C16 | `Unknown`/`Unsupported` (unsynced limit, `count/replicasets.apps`, missing target) in enforce mode | PASS: never approved |
+| C17 | CPU fits, memory does not | PASS: `Queued`, memory limiting |
+| C18 | two overlapping quotas | PASS: each checked, the tighter limits |
+| C19 | two policies select one namespace; binding change between write and re-check | PASS: no reservation; entry withdrawn |
+| C20, C20b | strict FIFO, head-of-line blocking, queue timeout, cancellation of the head | PASS |
+| C21 | reserved versus consumed as pods appear | PASS: used + outstanding constant (1500m) |
+| C22 | concurrent cancellation and approval | PASS: always `Cancelled`, no entry |
+| C23 | ledger bound (257th entry refused by the schema), full ledger, sweep | PASS: `LedgerFull`; 577,549 bytes at 256 entries; orphans swept in one CAS |
+| C24 | Green HPA grows beyond the plan | PASS: promotion stays reserved (500m), `CandidateBeyondPlan`, `CapacityConflict` |
+| C25 | RBAC with the generated roles and impersonated users | PASS: the operator does its job with `manager-role` only, but cannot create, delete, update or scale workloads or write request specs; a release author cannot write status or read policies; a policy editor cannot write the ledger |
+| T25 | two managers at once, no leader election, 3 competing requests, 3 iterations per run | PASS: exactly one entry and authorization; stable for 3 s |
+
+### Original acceptance tests and T01–T25 after Phase C
+
+"Controller" means the envtest Phase C specs, in which a real API server applies quota admission, and the tests simulate the controller-manager.
+
+| Original # | Requirement | Phase C evidence | Status |
+|---|---|---|---|
+| 1 | Sufficient quota | AT1/AT18 spec | **PASS (controller)** |
+| 2 | Insufficient CPU | AT2 spec | **PASS (controller)** |
+| 3 | Insufficient memory | C17 | **PASS (controller)** |
+| 4 | Pod count exhausted | AT4 spec | **PASS (controller)** |
+| 5 | No ResourceQuota | AT5 spec | **PASS (controller)** |
+| 6 | Multiple ResourceQuotas | C18 | **PASS (controller)** |
+| 7 | Green fits, HPA headroom does not | AT7/AT8 spec | **PASS (controller)** |
+| 8 | Green fits, promotion does not | AT7/AT8 spec | **PASS (controller)** |
+| 9 | Concurrent requests | C01, C02, T25 | **PASS (controller)** |
+| 10 | Duplicate webhook requests | C03 covers duplicate reconciles; the webhook does not exist | NOT RUN (D) |
+| 11 | Quota increase | C10, C10b, watch test | **PASS (controller)** |
+| 12 | Successful rollout | direct-request completion (C13b, sweeper test); no Flagger | NOT RUN with Flagger (D) |
+| 13 | Failed rollout and rollback | release only after pods are gone; Flagger phases not mapped | NOT RUN (D) |
+| 14 | Restart recovery | C05, C06 | **PASS (controller)** |
+| 15 | Approval expiration | C08, C09 | **PASS (controller)** |
+| 16 | Superseded revision | C11 | **PASS (controller, direct)**; Flagger path NOT RUN (D) |
+| 17 | Audit mode | C15 | **PASS (controller)** |
+| 18 | Enforcement mode | AT1/AT18, C16 | **PASS (controller)** |
+| 19 | Without Flagger | every Phase C spec runs without the Flagger CRD | **PASS (controller)**; adapter discovery NOT RUN (D) |
+| 20 | Unmanaged workload after approval | C14 (detected and reported; not prevented) | **PASS (controller), detection only** |
+| 21 | Helm install and upgrade | — | NOT RUN (E) |
+
+| T# | Phase C evidence | Status |
+|---|---|---|
+| T01 | — (needs Flagger) | NOT RUN (D) |
+| T02, T03 | AT2, C17 | PASS (controller) |
+| T04 | engine requires all Green pods; no gate yet | NOT RUN (D) |
+| T05, T06 | AT7/AT8, C13 | PASS (controller) |
+| T07 | C01, C02, C21 | PASS (controller) |
+| T08 | C13, C14 | PASS (controller) |
+| T09 | C06 | PASS (controller) |
+| T10 | C08 (unclaimed), C09 (active never expires) | PASS (controller) |
+| T11–T14 | — | NOT RUN (D) |
+| T15 | C14 | PASS (controller), detection only |
+| T16 | C18 | PASS (controller) |
+| T17 | unit tests only (`ledger_test.go` terminating case); envtest pods never terminate | engine/unit PASS; BLOCKED in envtest |
+| T18 | — | NOT RUN (E) |
+| T19 | design: no data-path dependency | NOT RUN (E/F) |
+| T20 | C15 | PASS (controller) |
+| T21 | — | NOT RUN (E) |
+| T22 | engine + parity (Phase B) | PASS at engine level |
+| T23 | — | NOT RUN (G) |
+| T24 | — | NOT RUN (E) |
+| T25 | T25 spec (two managers) | **PASS (controller)** |
+
+## Phase C known limitations
+- **Logical reservations only.** Unmanaged pods, manual scaling and HPAs can consume reserved capacity. This is detected (C14) and never prevented (layers 3–4, Phase E).
+- **Direct requests are advisory (R17).** Nothing stops a Deployment from rolling out without approval, after expiry or after cancellation. The Flagger gate (Phase D) is the first point of control.
+- **BlueGreen promotion counts twice (R18).** Promoted primary pods stay reserved until Phase D can attribute them. Success and rollback cannot be told apart without Flagger (D27).
+- **Ledger cost (R13, R22).**
+  - A full ledger of 256 entries is 577,549 bytes, and every write rewrites it.
+  - Sweeping 256 orphaned entries takes about 11 s in envtest, mostly one request lookup and one workload observation per entry.
+  - Head-of-line blocking can last up to `queueTimeout`.
+- **One policy per namespace.** Overlapping selectors are not refused at creation; they fail closed with `PolicyConflict` (R20). Quota shared across namespaces under different policies is outside the model (§6.10).
+- **Inherited limits.**
+  - Mutating admission webhooks are invisible (R11).
+  - `NextScaleUp` protects one step (R14).
+  - Pod-level resources and DRA claims are `Unsupported` (R15).
+  - Clock skew affects unclaimed expiry (R19).
+  - A stuck ledger finalizer needs manual removal (R21).
+- **envtest is not a cluster.** Pod creation is charged by the real quota admission plugin. Pod deletion, quota release, Deployment status, scheduling and termination are simulated by the tests. None of this is real-cluster evidence.
+- The race detector and repeated runs found no race or double booking. They do not prove distributed correctness; that rests on the protocol in architecture §6.4 and the API server's compare-and-swap.
+
+## Proposed Phase D plan (not started; needs approval)
+
+**Scope: Flagger integration and rollout lifecycle protection.**
+- **`internal/integrations/flagger`**:
+  - `confirm-rollout` and `confirm-promotion` handlers;
+  - each call creates or gets the ReleaseRequest for (Canary, computed revision), then answers from `reservation.Authorize` on fresh reads;
+  - 200 only when authorized, non-2xx otherwise;
+  - no long-held connections; idempotent for duplicate calls (AT10).
+- **Dynamic Canary discovery.** Without the Flagger CRD the adapter stays off and direct requests keep working (AT19).
+- **Canary lifecycle → ledger**:
+  - claim the entry when Flagger starts the rollout;
+  - map `Succeeded`, `Failed` and rollback to phases (AT12, AT13);
+  - attribute promoted primary pods, ending the double count (R18, D25);
+  - release only through `ReleaseSafe`, after Green is back to 0 and its pods are gone (E10).
+- **Promotion re-check** at `confirm-promotion` (R7, R14): hold when the promotion stage no longer fits (E14b).
+- **Mid-rollout revisions** (D11, R5): detect a new template during `Progressing` and abort through Flagger's `rollback` webhook in enforce mode. The primary is never touched.
+- Webhook server on its own port behind a ClusterIP Service. The NetworkPolicy and the chart are Phase E.
+
+**Tests**
+- envtest: handlers against a real API server, with the pinned Flagger Canary CRD installed from a vendored YAML; duplicate and concurrent gate calls; restart between ledger write and HTTP answer.
+- Kind in GitHub Actions (D19), with limits of one job, 30 minutes and one node: Experiments B and C (T01, T04, T11–T14).
+
+**Entry criteria**
+- Phase C approved.
+- Owner decision on pushing commits, since Kind CI needs the branch on GitHub.
+
+**Exit criteria**
+- AT10, AT12, AT13, AT16 and AT19 PASS.
+- T01, T04 and T11–T14 have Kind evidence from CI.
+- No Phase C regression.
+
+**Rollback**
+- Revert the Phase D commit.
+- Removing the webhooks from a Canary returns it to Flagger-only behaviour.
+
+**Resources**
+- Local: envtest only, about 1 GB.
+- Kind runs only in GitHub Actions.
+
+**Recommended model:** Claude Opus.
 
 ## Phase B: what was done
 
@@ -104,7 +335,7 @@ So terminating-pod accounting, the Deployment, ReplicaSet and HPA controllers, a
 
 **Local resource impact.** Memory was sampled every 3s with `memory_pressure` during every envtest run (53 samples): free memory was 35% before and **33% at the lowest**. envtest uses about 0.5–1 GB while it runs and nothing afterwards. No containers, clusters or Docker settings were touched, and no envtest processes were left running.
 
-## Acceptance-test traceability (after Phase B)
+## Acceptance-test traceability (after Phase B; superseded by the Phase C tables above)
 
 "Engine" means the engine unit tests; "parity" means the envtest admission comparison. A requirement passes **fully** only when its end-to-end behaviour runs through the operator, and none does yet.
 
@@ -161,51 +392,13 @@ So terminating-pod accounting, the Deployment, ReplicaSet and HPA controllers, a
 | T25 | Concurrent reservations across replicas | — | NOT RUN (C) |
 
 ## Phase B known limitations
-- The ledger, controller decisions, queue, expiry, the Flagger gate and enforcement do not exist. Nothing reads the cluster and calls the engine yet.
+- *(Resolved in Phase C: the ledger, controller decisions, queue and expiry now exist. The Flagger gate and enforcement still do not.)*
 - Mutating admission webhooks that change pod resources are not detectable (assumption in every result).
 - `NextScaleUp` protects one HPA step. Green HPA growth during analysis is not reserved. Both are stated in results.
 - Pod-level resources, DRA claims, explicit pod overhead and conflicting LimitRange defaults are `Unsupported`.
 - Object-count quotas other than pods are assumed not to be created by a release; `count/replicasets.apps` is `Unsupported`.
 - The scaffolded `tests/e2e` still only checks the metrics endpoint.
 - Breaking CRD change within `v1alpha1` (fields renamed or removed). No cluster has these CRDs installed, so no migration is needed.
-
-## Proposed Phase C plan (not started; needs approval)
-
-**Scope**
-- **Ledger schema** in `CapacityPolicy.status`, as in architecture §6: entries keyed by owner UID, carrying identity, domain IDs, outstanding resources, scope, `approvedAt`, `expiresAt` and state. Writes are compare-and-swap on `resourceVersion` with bounded retries.
-- **`internal/reservation`**:
-  - a snapshot reader: uncached reads of quotas, LimitRanges, RuntimeClasses, HPAs, the target Deployment, ReplicaSets, and pods by selector;
-  - `Admit`: engine, then ledger CAS, then RR status;
-  - `Release`: `Releasing` until no pods remain.
-- **ReleaseRequest controller for direct requests** (no Flagger):
-  - phases `Requested`, `Queued`, `Approved`, `Expired`, `Cancelled`, `Superseded`;
-  - binding to exactly one policy per namespace;
-  - FIFO queue, `maxConcurrentRollouts`, `queueTimeout`, `approvalTTL`;
-  - status filled from `Result`; conditions; events;
-  - re-evaluation on quota, LimitRange and HPA changes;
-  - `CapacityConflict` detection;
-  - audit versus enforce outcome.
-- **Crash recovery**: reconcile ledger against RR status (the table in architecture §6).
-
-**Tests** (envtest only)
-- Acceptance tests 1–9, 11, 14, 15, 17–20 at controller level.
-- T07, T09, T10, T15, T20, and T25 (two managers racing the same policy; exactly one wins the CAS).
-- A crash injected between the ledger write and the RR update.
-- An idempotent re-run.
-
-**Entry criteria**: Phase B committed; owner approval.
-
-**Exit criteria**:
-- All the above PASS.
-- No approval without a ledger entry (property test).
-- Lint, race detector and build green.
-- Docs updated.
-
-**Rollback**: revert the Phase C commit. CRD status fields are additive.
-
-**Resources**: envtest only, about 1 GB extra memory at peak. No Docker or Kind.
-
-**Recommended model**: Claude Opus. Concurrency and recovery correctness matter most here.
 
 ## Phase A: what was done
 - **e2e safety (review F-01).** The scaffolded e2e suite no longer runs unless a dedicated cluster `capacityops-test-e2e[-suffix]` and a dedicated kubeconfig file are named explicitly (`tests/utils/safety.go`). Every `kubectl` call gets `--kubeconfig`/`--context`; child processes never see an inherited `KUBECONFIG`; `kind` refuses other cluster names. The Makefile e2e targets refuse other cluster names and write the e2e kubeconfig to `tests/e2e/out/` (git-ignored). The e2e suite was **not** run (it needs Kind).
@@ -230,6 +423,7 @@ So terminating-pod accounting, the Deployment, ReplicaSet and HPA controllers, a
 - Approved: audit mode without a gate webhook (D10); block or abort an incompatible new revision mid-rollout while preserving production (D11); `CapacityPolicy.status` as the authoritative ledger with `resourceVersion` compare-and-swap (D12); two CRDs (D13); HPA protection modes with `NextScaleUp` default (D14); one policy per namespace with platform-neutral constraint domains (D15); GitHub Actions for future Kind tests, with resource, concurrency and time limits (D19).
 - Placeholder pods: future isolated investigation only, no implementation and no pod permissions (D17).
 - Git history is **not** rewritten. The stopped local lab container is left untouched.
+- Phases A and B approved; Phase C authorized (envtest only, local commit, no push).
 
 ## Phase 1: what was done
 - `lab/kind`: one-node cluster `capacityops` with an isolated kubeconfig; Flagger chart and image 1.45.0 (`meshProvider=kubernetes`, no Prometheus/mesh); lab webhook recorder; watch-based recorder and report; experiments E1–E14; `run-all.sh`, `verify.py`, `down.sh`. All images pinned by digest.
@@ -271,7 +465,7 @@ Mandatory acceptance tests 1–21: **none executed** (they need the operator; Ph
 - Scaffolded Makefile targets used the current kubectl context. The Makefile now exports the lab kubeconfig.
 
 ## Open risks and unknowns
-See architecture §10 (R1–R16). Also:
+See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
 - Memory, limits, pod count, ephemeral storage, scoped and multiple quotas are now compared with real admission in envtest (Phase B), but not yet exercised through a rollout on a cluster.
 - `trackedConfigs`-driven releases not exercised.
 - Kind node is Kubernetes 1.34; client libraries are 0.37. No problem seen, but no operator ran yet.
@@ -280,6 +474,7 @@ See architecture §10 (R1–R16). Also:
 
 ## Architectural deviations from the brief
 - None in scope. The calculation and identity rules written in Phase 0 were wrong in places and are corrected (above).
+- Phase C refinements to the approved design, all within D12–D20: one-policy-per-namespace enforced by protocol (D21); an entry state model with `Reserved`/`Active`/`Releasing` (D22, replacing `Active`/`Releasing`); no finalizer on ReleaseRequests (D23); attributable pods (D25); a batched sweep (D28). The ledger stays in `CapacityPolicy.status` with two CRDs, as approved.
 
 ## Commits
 - `a63cd18` Phase 0: scaffold operator, CRD contract and architecture
@@ -287,12 +482,15 @@ See architecture §10 (R1–R16). Also:
 - `69fd79a` Phase 1: Kind lab and measurements (CI: Tests run 48200416505 and Lint run 48200416469, both success)
 - `d7d513b` docs: record Phase 1 CI results
 - `b36f5ad` Phase A: test-safety fixes, approved decisions, sanitized review (local, **not pushed**)
-- Phase B: CRD contract and capacity engine (local, **not pushed**; see `git log`)
+- `d01dab6` Phase B: CRD contract corrections and pure capacity engine (local, **not pushed**)
+- Phase C: reservation ledger, release controller and crash recovery (local, **not pushed**; see `git log`)
 
-## Rollback
-Nothing from Phases A and B is pushed, and no cluster has the new CRDs installed.
-- Undo Phase B only: `git revert <Phase B commit>` (or `git reset --hard b36f5ad` while unpushed).
-- Undo Phases A and B: `git reset --hard d7d513b` while unpushed. The unsanitized local review file is git-ignored and is not affected.
+## Rollback (non-destructive)
+Nothing from Phases A–C is pushed, and no cluster has these CRDs installed. Prefer methods that keep history:
+- **Undo Phase C, keep a record:** `git revert <Phase C commit>`. The ledger fields are additive status fields, so reverting needs no migration.
+- **Keep Phase C aside and continue from Phase B:** `git switch -c phase-c-attempt` (keeps the work on a branch), then `git switch main` and `git revert <Phase C commit>`. Alternatively, continue on a new branch from `d01dab6`: `git switch -c next d01dab6`.
+- **Inspect without changing anything:** `git worktree add ../capacityops-phase-b d01dab6`.
+- If an installation ever exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21, architecture §6.9).
 
 ## Next phase
-Phase C: authoritative reservation ledger, release controller for direct ReleaseRequests, queue and restart recovery (plan above). Not started; needs owner approval.
+Phase D: Flagger integration and rollout lifecycle protection (plan above). Not started; needs owner approval.

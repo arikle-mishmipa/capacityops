@@ -161,6 +161,24 @@ func TestEvaluateStages(t *testing.T) {
 		res = Evaluate(in)
 		eqQ(t, "required never negative", res.Required["requests.cpu"], "0")
 	})
+	t.Run("candidate growth beyond the plan offsets nothing and is reported", func(t *testing.T) {
+		in := baseInput()
+		// Green's own HPA grew it to 6 pods; the plan had 2. Only the planned
+		// 2 offset the peak: the promotion's 2 pods stay required (C24).
+		in.Release.ExistingCandidatePods = 6
+		res := Evaluate(in)
+		if res.AttributableCandidatePods != 2 {
+			t.Fatalf("attributable candidate pods = %d, want 2", res.AttributableCandidatePods)
+		}
+		eqQ(t, "required", res.Required["requests.cpu"], "200m")
+		if !hasFinding(res, codeCandidateBeyondPlan) {
+			t.Error("missing CandidateBeyondPlan finding")
+		}
+		in.Release.ExistingCandidatePods = 2
+		if res := Evaluate(in); hasFinding(res, codeCandidateBeyondPlan) {
+			t.Error("CandidateBeyondPlan reported for a candidate within plan")
+		}
+	})
 }
 
 // AT8: Green fits but the promotion peak does not.

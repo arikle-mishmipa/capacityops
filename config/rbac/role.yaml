@@ -5,28 +5,76 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
-  - capacity.capacityops.io
+  - ""
   resources:
-  - releaserequests
+  - limitranges
+  - namespaces
+  - pods
+  - resourcequotas
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - autoscaling
+  resources:
+  - horizontalpodautoscalers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - capacity.capacityops.io
+  resources:
+  - capacitypolicies
+  verbs:
+  - get
+  - list
   - update
   - watch
 - apiGroups:
   - capacity.capacityops.io
   resources:
-  - releaserequests/finalizers
+  - capacitypolicies/finalizers
   verbs:
   - update
 - apiGroups:
   - capacity.capacityops.io
   resources:
+  - capacitypolicies/status
   - releaserequests/status
   verbs:
   - get
-  - patch
   - update
+- apiGroups:
+  - capacity.capacityops.io
+  resources:
+  - releaserequests
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - node.k8s.io
+  resources:
+  - runtimeclasses
+  verbs:
+  - get
+  - list
+  - watch

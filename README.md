@@ -1,6 +1,6 @@
 # CapacityOps
 
-> **Status: early development (roadmap Phase B of A–G complete).** The CRD contract, a tested capacity calculation engine and a reproducible lab that measures the problem exist. Reservations, the release controller, the Flagger gate, admission enforcement and the Helm chart are **not implemented yet**, so CapacityOps **does not protect a cluster today**. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works today and what has been tested.
+> **Status: early development (roadmap Phase C of A–G complete).** The CRD contract, a tested capacity engine, the authoritative reservation ledger and the release controller for directly submitted ReleaseRequests exist and are tested against a real API server (envtest). The Flagger gate, admission enforcement and the Helm chart are **not implemented yet**. A reservation is logical: it keeps CapacityOps-managed releases from double-booking quota, but holds no Kubernetes quota and does not stop other workloads. So CapacityOps **does not protect a cluster today**. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works and what has been tested.
 
 CapacityOps is a lightweight Kubernetes operator that stops progressive-delivery rollouts from **starting** when the namespace `ResourceQuota` cannot hold them. It also protects the capacity that existing production workloads need to scale out.
 
@@ -60,7 +60,7 @@ The full design, calculation formulas and decisions are in [docs/architecture.md
 |---|---|
 | CRD schemas, defaults, validation, printer columns | ✅ implemented and envtest-tested |
 | Capacity engine: per-pod charge, rollout stages, HPA protection modes, overlapping and scoped quotas, structured decisions, release identity | ✅ implemented (Phase B); unit-tested and compared with real quota admission in envtest |
-| Reservation ledger, queue, release controller | 🛠 planned (Phase C) |
+| Reservation ledger (compare-and-swap in `CapacityPolicy.status`), FIFO queue, expiry, revocation, crash recovery, controller for direct ReleaseRequests | ✅ implemented (Phase C); tested in envtest, including concurrent deciders and two running managers. Reservations are logical and do not hold quota |
 | Flagger gate and rollout lifecycle | 🛠 planned (Phase D) |
 | Admission enforcement, HA, Helm chart, multi-arch image | 🛠 planned (Phase E) |
 | Metrics and the T01–T25 regression suite | 🛠 planned (Phase F) |
@@ -91,6 +91,30 @@ spec:
     reserve: true             # also reserve promotion, rollback and cleanup demand
   maxConcurrentRollouts: 1
 ```
+
+## ReleaseRequest example (direct, without Flagger)
+
+```yaml
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: ReleaseRequest
+metadata:
+  name: app-v2
+  namespace: shop
+spec:
+  target:
+    name: app                 # Green (Flagger target) or the Deployment to roll
+  baseline:
+    name: app-primary         # production workload (BlueGreen)
+  strategy: BlueGreen
+```
+
+```sh
+kubectl get releaserequests -A                 # phase, reason, queue position, limiting constraint
+kubectl describe releaserequest app-v2 -n shop # conditions, per-quota numbers, events
+kubectl get capacitypolicies                   # mode, governed namespaces, ledger entries
+```
+
+A request is authorized only while the policy's ledger holds a valid entry for it (architecture §6.5). Its status is a report.
 
 `NextScaleUp` protects the HPA's next scale-up step, computed from its real `behavior`. It is limited protection: it does not guarantee that production can grow to `maxReplicas` during a rollout. Use `Percentage`, `FixedReplicas` or `MaxReplicas` for more.
 

@@ -26,6 +26,9 @@ spec:
     - jsonPath: .spec.maxConcurrentRollouts
       name: MaxConcurrent
       type: integer
+    - jsonPath: .status.reservationCount
+      name: Reservations
+      type: integer
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -287,6 +290,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              conflictingNamespaces:
+                description: |-
+                  ConflictingNamespaces lists (up to 16) selected namespaces that another
+                  policy also selects. No reservation is made in them (D15).
+                items:
+                  type: string
+                maxItems: 16
+                type: array
               matchedNamespaces:
                 description: MatchedNamespaces is the number of namespaces currently
                   selected.
@@ -295,6 +306,267 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              reservationCount:
+                description: ReservationCount is the number of ledger entries.
+                format: int32
+                type: integer
+              reservations:
+                description: |-
+                  Reservations is the authoritative reservation ledger (D12). Only
+                  CapacityOps writes it, always with a compare-and-swap on the policy's
+                  resourceVersion. A ReleaseRequest is authorized only by a matching entry here.
+                items:
+                  description: |-
+                    LedgerReservation is one entry of the authoritative reservation ledger (D12).
+                    It is logical bookkeeping between CapacityOps-managed releases: it does NOT
+                    hold Kubernetes quota, and unmanaged workloads can still consume the capacity
+                    it accounts for.
+                  properties:
+                    attributablePods:
+                      description: |-
+                        AttributablePods caps how many of the target's pods of this revision
+                        offset Peak: the pods the plan creates on the target (BlueGreen: Green's
+                        planned replicas; RollingUpdate: the replaced production pods). Pods
+                        beyond it are unplanned growth: in quota usage, not covered by the plan.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    baseline:
+                      description: ReservedWorkload identifies a workload of a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    claimedAt:
+                      format: date-time
+                      type: string
+                    createdAt:
+                      format: date-time
+                      type: string
+                    domains:
+                      description: |-
+                        Domains are the stable IDs of the constraint domains (quotas) the release
+                        was evaluated against. Evidence only: pods are charged to every domain
+                        covering their namespace, so accounting matches by namespace and scope.
+                      items:
+                        type: string
+                      maxItems: 32
+                      type: array
+                    evidence:
+                      description: ReservationEvidence records the capacity decision
+                        behind a reservation.
+                      properties:
+                        decision:
+                          description: Decision is the outcome of a capacity evaluation.
+                          enum:
+                          - Fits
+                          - Insufficient
+                          - Unknown
+                          - Unsupported
+                          type: string
+                        evaluatedAt:
+                          format: date-time
+                          type: string
+                        limiting:
+                          description: ConstraintReference names one constraint and
+                            resource.
+                          properties:
+                            domain:
+                              maxLength: 512
+                              type: string
+                            resource:
+                              description: ResourceName is the name identifying various
+                                resources in a ResourceList.
+                              type: string
+                          required:
+                          - domain
+                          - resource
+                          type: object
+                        limitingRemaining:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: |-
+                            LimitingRemaining is the capacity left on the limiting constraint after
+                            this release.
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        reasonCode:
+                          maxLength: 64
+                          type: string
+                      required:
+                      - decision
+                      - evaluatedAt
+                      - reasonCode
+                      type: object
+                    expiresAt:
+                      description: ExpiresAt applies only to Reserved (unclaimed)
+                        entries.
+                      format: date-time
+                      type: string
+                    id:
+                      description: |-
+                        ID is "rr-<request UID>". A request UID is never reused, so a recreated
+                        request with the same name gets a new entry.
+                      maxLength: 80
+                      type: string
+                    identity:
+                      description: ReleaseIdentity is the deterministic identity CapacityOps
+                        computed for the release.
+                      properties:
+                        demandDigest:
+                          description: |-
+                            DemandDigest hashes the effective per-pod quota charge and replica counts.
+                            It changes when LimitRange defaults, RuntimeClass overhead or replica
+                            counts change, even if the workload did not.
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                        revision:
+                          description: |-
+                            Revision hashes the canonical workload specification: pod template,
+                            rollout strategy, whether replicas is set, and tracked configuration.
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                      required:
+                      - demandDigest
+                      - revision
+                      type: object
+                    outstanding:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: |-
+                        Outstanding is Peak minus the charge of the release's own pods that
+                        already exist (and are therefore in quota usage), floored at zero. Other
+                        releases' evaluations count Outstanding, never Peak.
+                      type: object
+                    peak:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: Peak is the reserved peak over all reserved rollout
+                        stages.
+                      type: object
+                    podCharge:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: PodCharge is the quota charge of one new-template
+                        pod.
+                      type: object
+                    podScope:
+                      description: ReservedPodScope holds the pod attributes that
+                        quota scopes select on.
+                      properties:
+                        bestEffort:
+                          type: boolean
+                        crossNamespaceAffinity:
+                          type: boolean
+                        priorityClassName:
+                          maxLength: 253
+                          type: string
+                        terminating:
+                          type: boolean
+                      type: object
+                    policyGeneration:
+                      format: int64
+                      type: integer
+                    policyUID:
+                      description: PolicyUID and PolicyGeneration identify the policy
+                        version the decision used.
+                      type: string
+                    releaseReason:
+                      maxLength: 64
+                      type: string
+                    releasingSince:
+                      format: date-time
+                      type: string
+                    request:
+                      description: ReservationOwner identifies the ReleaseRequest
+                        that owns a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        namespace:
+                          maxLength: 63
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      - uid
+                      type: object
+                    state:
+                      description: ReservationState is the lifecycle state of a ledger
+                        reservation.
+                      enum:
+                      - Reserved
+                      - Active
+                      - Releasing
+                      type: string
+                    strategy:
+                      description: ReleaseStrategy is the deployment strategy of a
+                        release.
+                      enum:
+                      - BlueGreen
+                      - RollingUpdate
+                      type: string
+                    target:
+                      description: ReservedWorkload identifies a workload of a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - createdAt
+                  - evidence
+                  - id
+                  - identity
+                  - policyGeneration
+                  - policyUID
+                  - request
+                  - state
+                  - strategy
+                  - target
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
             type: object
         required:
         - spec
