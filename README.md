@@ -64,7 +64,8 @@ The full design, calculation formulas and decisions are in [docs/architecture.md
 | Reservation ledger (compare-and-swap in `CapacityPolicy.status`), FIFO queue, expiry, revocation, crash recovery, controller for direct ReleaseRequests | ✅ implemented (Phase C); tested in envtest, including concurrent deciders and two running managers. Reservations are logical and do not hold quota |
 | Flagger gate (`confirm-rollout`, `confirm-promotion`, `rollback`) and Canary lifecycle: claim, completion, rollback, promoted-pod attribution | ✅ implemented (Phase D); tested in envtest with the Flagger v1.45.0 Canary CRD and on Kind with real Flagger in GitHub Actions |
 | Storage preflight: shared RWO/RWOP/RWX volumes between a release and running pods, by volume identity | ✅ implemented (Phase D), read-only, API-level only (no driver behaviour, no application data compatibility) |
-| Admission enforcement, HA, Helm chart, multi-arch image | 🛠 planned (Phase E) |
+| Admission guardrails (revision lock, status integrity, gate wiring), authorized break-glass, gate caller verification and NetworkPolicy | ✅ implemented (Phase E) with native `ValidatingAdmissionPolicy`; envtest and Kind (see PROJECT_STATUS). No webhook on the pod path: reservations still hold no quota |
+| Helm chart (two replicas, leader election, PDB, NetworkPolicy, admission policies), multi-arch image with SBOM and scan | ✅ implemented (Phase E); install, upgrade, failed upgrade, rollback, uninstall and reinstall tested on Kind; amd64 and arm64 started on real nodes. Images are not published yet |
 | Metrics and the T01–T25 regression suite | 🛠 planned (Phase F) |
 | Kind lab and measurements of Flagger **without** CapacityOps | ✅ implemented and run (Phase 1) |
 | Experiments B and C **with** CapacityOps (Kind, GitHub Actions) | ✅ run in Phase D (see PROJECT_STATUS) |
@@ -154,13 +155,28 @@ kubectl get releaserequests -n shop -o wide
 kubectl describe releaserequest -n shop <name>
 ```
 
-Break-glass: remove the three webhooks from the Canary; Flagger then runs without CapacityOps.
+While a release is reserved, the target's pod template is **locked** by an admission policy: a new revision (from kubectl, Flux or anything else) is refused until the release ends, then applied and gated normally. Scaling, status and production recovery are never blocked. In an enforce-mode namespace, a Canary must keep the gate hooks.
+
+Break-glass: an authorized, scoped, expiring grant in the CapacityPolicy lifts the lock for one namespace or workload ([runbook](docs/phase-e.md#6-break-glass-d40-and-recovery-runbook)).
 
 ## Requirements for managed workloads (from Phase 1)
 
 - Omit `spec.replicas` from the Canary target manifest. Re-applying it creates Green pods without asking the gate.
-- A revision pushed while a rollout is `Progressing` is not gated again by Flagger. CapacityOps can abort it through the `rollback` hook only if its Green becomes ready; one that does not fit the quota stalls until the Deployment's progress deadline.
-- Set a short `spec.progressDeadlineSeconds` (for example 60–120) on the target Deployment, so that Flagger fails a stuck Green quickly instead of after the default 600 s.
+- A revision pushed while a rollout is `Progressing` is not gated again by Flagger. With the chart's revision lock (Phase E) such a push is refused at admission while the release is reserved; GitOps tools retry and apply it once the release ends.
+- Keep a moderate `spec.progressDeadlineSeconds` on the target Deployment: Flagger fails a stuck Green only at the Deployment's progress deadline (default 600 s). It is no longer the only protection against mid-rollout revisions.
+
+## Install (Helm)
+
+Kubernetes 1.30 or later (ValidatingAdmissionPolicy). Images are not published yet: build one (`make docker-build IMG=...`) and push it to your registry.
+
+```bash
+helm install capacityops ./charts/capacityops -n capacityops-system --create-namespace \
+  --set image.repository=<registry>/capacityops --set image.tag=<tag>
+helm upgrade capacityops ./charts/capacityops -n capacityops-system --reuse-values   # upgrades CRDs too
+helm uninstall capacityops -n capacityops-system   # removes every admission policy; keeps CRDs, policies, requests
+```
+
+The CRDs carry `helm.sh/resource-policy: keep`. Safe uninstall with active releases, CRD lifecycle and every value: [docs/phase-e.md](docs/phase-e.md#8-helm-chart).
 
 ## Reproduce the experiments
 

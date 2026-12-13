@@ -588,10 +588,10 @@ No renewal call is needed: an `Active` entry has no TTL. Phase D implements each
 | Gate webhook | **not needed**; if it is configured anyway it always answers 200 (and `rollback` never aborts) | `confirm-rollout`, `confirm-promotion` and `rollback` configured on the Canary (§3.1) |
 | Fits | reported | Approved, reservation written |
 | Insufficient / Unknown / Unsupported | reported (`CapacityAvailable=False`, Warning event) | Queued; gate returns non-2xx, so Flagger waits and retries |
-| Incompatible revision mid-rollout | reported | aborted through Flagger's `rollback` hook when its Green becomes ready; a revision that does not fit quota is not reached by the hook and fails at the Deployment's progress deadline (D36). The primary is never touched |
+| Incompatible revision mid-rollout | reported; never locked | **refused at admission** while the release is reserved (revision lock, D37); the `rollback` hook remains a second line for revisions admitted under break-glass (D36). The primary is never touched |
 | Storage conflict or unknown storage (§5.10) | `StorageRisk` event and `StorageSafe=False` | queued; gate refuses |
 | Promotion no longer fits | reported | `confirm-promotion` refused; reservation kept |
-| CapacityOps unavailable | **no effect on any rollout** | new rollouts held (fail closed); running production unaffected. Break-glass: remove the webhook from the Canary. |
+| CapacityOps unavailable | **no effect on any rollout** | new rollouts held (fail closed); reserved revisions stay locked; running production, scaling and recovery unaffected. Break-glass: an authorized grant (D40) |
 
 Running production workloads never depend on CapacityOps: it is not in their data path or pod admission path. In audit mode it cannot block anything, because nothing calls it.
 
@@ -621,7 +621,8 @@ No create, delete, update, patch or scale on pods, Deployments, ReplicaSets, Sta
 - A policy editor can change policy specs, but not `status`, so not the ledger. Policy specs are cluster-wide and should be granted only to platform administrators. A policy editor can also remove the ledger finalizer, which drops logical reservations; treat that role as administrative.
 
 **Other measures.**
-- The gate is served on a separate port behind a ClusterIP Service (Phase D). It is never exposed outside the cluster. *(Planned, Phase E.)* A chart NetworkPolicy that allows ingress only from the Flagger namespace, and optionally TLS. Until then any pod in the cluster can call the gate (R23).
+- The gate is served on a separate port behind a ClusterIP Service. It is never exposed outside the cluster. Phase E: every call is verified against live pod state (source IP, namespace, selector, ServiceAccount; D39) and the chart's NetworkPolicy admits only the Flagger pods (enforcement proven with traffic on Kind, E15). TLS is not configured (phase-e.md §5).
+- Phase E admission policies: revision lock (D37), status integrity, break-glass authorization (D40), gate wiring on enforced Canaries (D43). Threat model: phase-e.md §5.
 - A gate caller can only make CapacityOps evaluate a canary that exists. It cannot choose the revision (the live template decides), approve anything the ledger would not, or make the rollback hook abort a revision that is authorized.
 - Non-root distroless image, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, resource requests and limits, liveness and readiness probes.
 
@@ -681,6 +682,18 @@ Decisions D29–D35 were made in Phase D (2026-12-13), within the approved Phase
 | D35 | **Storage identity is the backing volume, not the claim name**; volume handles are hashed before they are stored. | Different claims can resolve to the same volume (S06); handles may be sensitive |
 | D36 | **The rollback lever covers mid-rollout revisions whose Green becomes ready** (refused for storage, policy or capacity reasons that quota admission still admits). For a mid-rollout revision that does not fit quota, Flagger never calls the hook (§3), and CapacityOps cannot stop the target's own rollout without write access, which it must not have. It reports the change (the old request becomes `Superseded`, its reservation stays counted while its pods run), and managed targets must set a short `spec.progressDeadlineSeconds` (for example 60–120 s) so Flagger fails the rollout quickly. Preventing the template change itself is admission work (Phase E). **Narrows D11.** | Measured in Kind runs 2 and 3 and in the Flagger v1.45.0 source |
 
+Decisions D37–D43 were made in Phase E (2026-12-13); the design record is [phase-e.md](phase-e.md).
+
+| # | Decision | Reason |
+|---|---|---|
+| D37 | **Revision lock as a ValidatingAdmissionPolicy whose parameter is the ledger.** While a Deployment is the target of a `Reserved` or `Active` entry, its pod template cannot change and it cannot be deleted or re-created. The gate answers 200 at `confirm-rollout` only after a dry-run probe proves the lock is in force on the answering API server and a re-read shows the approved revision. **Resolves D36 / R5 / R30.** | Native admission suffices (CEL can read `params.status`); no webhook in any request path; holds while CapacityOps is down |
+| D38 | **Audit requests follow the rollout to a terminal phase** (Deploying, then Completed, Failed or Superseded) from live Canary and Deployment state. | Phase D left them `Approved` |
+| D39 | **Gate callers are verified against live pods** (source IP → Running pod in the Flagger namespace, selector and ServiceAccount), with a chart NetworkPolicy as a second layer. | Flagger 1.45.0 webhooks cannot carry credentials |
+| D40 | **Break-glass grants live in `CapacityPolicy.spec.breakGlass`**, authorized by an admission policy (`requestedBy` = caller, RBAC `create` on the virtual resource `breakglasses` in the namespace), scoped to a namespace or one workload, expiring within 24 h, recorded in status and Events. | Works while CapacityOps is down; not grantable through workload annotations; no third CRD |
+| D41 | **No admission webhook on the pod path.** Reservations stay logical. | It would put CapacityOps in production recovery's path; quota admission already enforces quota |
+| D42 | **The Helm chart is the install path**: two replicas, gate on every replica, leader election for controllers, `maxUnavailable: 0`, PDB, soft topology spread; CRDs in templates with `helm.sh/resource-policy: keep`; admission policies are chart objects, so uninstall removes every guardrail. | Correctness stays with the ledger CAS (D12); uninstall cannot orphan enforcement |
+| D43 | **Enforced Canaries must call the gate** (`require-gate` policy): in a namespace selected by an enforce-mode policy a Canary must reference the gate at `confirm-rollout` and `confirm-promotion`. | Otherwise editing the Canary bypasses CapacityOps |
+
 ## 10. Risks
 
 | # | Risk | Evidence | Planned mitigation |
@@ -689,7 +702,7 @@ Decisions D29–D35 were made in Phase D (2026-12-13), within the approved Phase
 | R2 | **Premature reservation release** for failed or superseded releases | E10: Green runs on after `Failed`; E9: quota freed about 3s after `Failed` | **Phase C:** `Releasing` state; removal only when `ReleaseSafe` holds (§6.2) |
 | R3 | **Accounting race** between `ResourceQuota.status.used` and actual pods (admission charges synchronously, release lags deletion; the two cannot be read atomically) | terminating pods stay charged (E1) | list pods before reading quota; do not count terminating pods as consumed; any doubt counts twice, never zero times |
 | R4 | **Audit mode when CapacityOps is down** | E11 | audit without a gate webhook (§7) |
-| R5 | **Unapproved revision mid-rollout** | E7; Phase D Kind K06a/K06b | **Phase D:** aborted through the `rollback` hook when its Green becomes ready (K06b). A revision that does not fit is not reached by the hook (D36): its partial Green holds quota until the Deployment's progress deadline. Short `progressDeadlineSeconds` bounds it; Phase E admission can refuse the template change |
+| R5 | **Unapproved revision mid-rollout** | E7; Phase D Kind K06a/K06b | **Phase D:** aborted through the `rollback` hook when its Green becomes ready (K06b). A revision that does not fit is not reached by the hook (D36): its partial Green holds quota until the Deployment's progress deadline. **Phase E: resolved by the revision lock (D37)**: the template change is refused while the release is reserved (Kind E01) |
 | R6 | **Manifest `replicas` bypass** | E8d | document the requirement; detect and report `CapacityConflict` |
 | R7 | **Promotion cannot fit** after Green was approved (quota or demand changed) | E7, E10 | reserve `G + S` up front; re-check at `confirm-promotion` (holding works: E14b) |
 | R8 | **Slow recovery after refused creates** (ReplicaSet backoff) | E3c, E10b | prevent refusals; do not assume freed quota is used immediately |
@@ -707,14 +720,22 @@ Decisions D29–D35 were made in Phase D (2026-12-13), within the approved Phase
 | R20 | **Overlapping policy selectors are not refused at creation**; the affected namespaces block in enforce mode until fixed | D21 | `NamespaceConflict` condition and events; Phase E admission policy |
 | R21 | **Stuck ledger finalizer** if the operator is removed before its policies | ledger finalizer | delete policies before uninstalling; manual removal (§6.9) drops logical reservations only |
 | R22 | **Head-of-line blocking**: a large head blocks its namespace queue for up to `queueTimeout` | D24 | cancel or lower `queueTimeout`; position shown in `status.queuePosition` |
-| R23 | **The gate is plain HTTP and any in-cluster pod can call it** until the Phase E NetworkPolicy | Phase D scope | callers cannot choose the revision or force approval (§8); Phase E NetworkPolicy, optional TLS |
+| R23 | **The gate is plain HTTP and any in-cluster pod can call it** until the Phase E NetworkPolicy | Phase D scope | **Phase E:** caller verification (D39) and the chart NetworkPolicy, proven with traffic on Kind (E15) |
 | R24 | **`rollback` fails open**: if CapacityOps is down during an analysis, a mid-rollout revision that does not fit is not aborted | D33 | deliberate (a down operator must not abort rollouts); the revision is still reported on recovery |
 | R25 | **Promoted-pod attribution relies on ReplicaSet creation time** and on Flagger creating a new primary ReplicaSet per promotion (true for v1.45.0) | D32, Flagger source | re-verify on every Flagger upgrade; a missed attribution only over-reserves; an offset is capped at the planned promotion pods |
 | R26 | **Storage loader cost**: every decision lists PVCs in the namespace and all PVs and StorageClasses | `LoadStorage` | acceptable for small and medium clusters; cache PVs and StorageClasses if measurements require it |
 | R27 | **BlueGreen with any shared writable claim always conflicts at promotion** in enforce mode | §5.10 | intended; such workloads need another release method or a future compatibility policy (§11.6) |
 | R28 | **Storage checks are API-level only**; driver, attach/detach and node topology behaviour are not verified | §5.10 | stated in docs and status messages; VolumeAttachment and topology are future work |
 | R29 | **Flagger API version drift**: the Canary is read unstructured from `flagger.app/v1beta1` | vendored CRD v1.45.0 | pin Flagger; re-run the Kind scenarios on upgrade |
-| R30 | **Partial Green from a mid-rollout revision that does not fit** consumes quota (and may starve production HPA scale-up) until the target Deployment's progress deadline | Kind K06a | short `progressDeadlineSeconds` on managed targets (documented requirement); Phase E admission |
+| R30 | **Partial Green from a mid-rollout revision that does not fit** consumes quota (and may starve production HPA scale-up) until the target Deployment's progress deadline | Kind K06a | **Phase E: resolved by the revision lock (D37)** |
+
+| R31 | **Admission parameters are per-API-server informers.** With several API servers, the lock may be visible on one before another | D37 | the probe proves visibility on the answering server; the gate re-reads the target; residual window is the informer lag of the other servers (typically milliseconds) |
+| R32 | **Caller verification is as strong as the CNI's anti-spoofing**, and any pod that can run as Flagger's ServiceAccount in Flagger's namespace is trusted | D39 | restrict pod creation in the Flagger namespace; NetworkPolicy as a second layer |
+| R33 | **An expired break-glass grant still unlocks while CapacityOps is down** (only the operator marks it Expired) | D40 | grants live at most 24 h; remove grants after use; events and API audit annotations record use |
+| R34 | **Deployments without a Canary or request in an enforced namespace are unmanaged**; relabelling a namespace out of a policy needs only namespace update rights | §3.3 of phase-e.md | RBAC on namespaces; existing locks stay regardless of selectors |
+| R35 | **Removing the chart or its admission policies removes every guardrail at once** (cluster administrators can always do this) | D42 | intended for safe uninstall; protect the chart's objects with RBAC |
+| R36 | **After uninstall, Canaries that call the gate wait at `confirm-rollout`** | D42 | safe uninstall procedure (phase-e.md §8) |
+| R37 | **The lock can delay an urgent fix** to a workload under release | D37 | break-glass (D40); end or fail the release; runbook in phase-e.md §6 |
 
 ## 11. Boundaries and future work
 
@@ -724,12 +745,12 @@ Decisions D29–D35 were made in Phase D (2026-12-13), within the approved Phase
 |---|---|---|
 | 1. **Capacity calculation** | a correct answer for a snapshot (§5) | implemented (Phase B) |
 | 2. **Logical reservation** | CapacityOps-managed releases cannot be approved against the same capacity (ledger CAS, §6) | implemented (Phase C), for direct requests |
-| 3. **Admission validation** | requests that bypass the gate can be refused or flagged at the API | Phase E |
+| 3. **Admission validation** | reserved revisions cannot change; status cannot be forged; enforced Canaries must call the gate; break-glass needs authorization | implemented (Phase E, D37, D40, D43) |
 | 4. **Actual enforcement** | the cluster refuses consumption of reserved capacity | partial: only Kubernetes quota admission enforces anything |
 
 A logical reservation alone guarantees nothing against non-participants. Two rules follow:
-- **Prefer native admission where its guarantees suffice.** A `ValidatingAdmissionPolicy` (CEL) can do a lot without CapacityOps in the request path: require the gate annotation on managed Deployments, forbid `spec.replicas` on Flagger targets (R6), refuse direct scaling of managed targets, and protect CapacityOps' own objects. It cannot read quota usage or the ledger, so it **cannot** replace the transactional reservation check.
-- **A validating admission webhook remains an option** for checks that need the ledger, such as refusing a pod create that would eat reserved capacity. Its costs are latency, a failure mode on the pod path, and the risk of blocking production recovery (`failurePolicy`, namespace exclusions and break-glass are then mandatory). It is not chosen yet; Phase E decides with measurements.
+- **Prefer native admission where its guarantees suffice.** Phase E measured that a `ValidatingAdmissionPolicy` **can** read the ledger as its parameter (`params.status.reservations`), which is enough for the revision lock (D37). It cannot read quota usage or do arithmetic over live consumption, so it **cannot** replace the transactional reservation check, and two admission decisions are never atomic.
+- **A validating admission webhook remains an option** for checks that need live usage, such as refusing a pod create that would eat reserved capacity. Its costs are latency, a failure mode on the pod path, and the risk of blocking production recovery. Phase E decided against it (D41).
 
 ### 11.2 OpenShift and shared quota (future)
 

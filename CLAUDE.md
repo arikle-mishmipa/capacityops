@@ -44,6 +44,8 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 - `make test-e2e` needs Kind and is refused unless it targets a dedicated `capacityops-test-e2e[-suffix]` cluster with its own kubeconfig (`tests/utils/safety.go`). Do not run it on the shared development machine; Kind tests belong in GitHub Actions (D19).
 - `make lint` runs the custom golangci-lint with the logcheck plugin.
 - `make build` builds `bin/manager`.
+- `make chart-sync` copies the generated CRDs and ClusterRole into `charts/capacityops/files/` (run it after `make manifests`); `make chart-check` diffs them, runs `helm lint --strict` and renders the chart. `make test` depends on both `helm` and `chart-sync`.
+- `make helm` installs the pinned helm v4.3.2 into `bin/`. The Bash safety check may refuse the Makefile's `go-install-tool` (it contains `rm -f`); then `GOBIN=<scratch> go install helm.sh/helm/v4/cmd/helm@v4.3.2` and link `bin/helm`.
 
 ## Conventions
 - Kubebuilder markers drive CRDs. Keep optional durations as `*metav1.Duration`, and nested defaulted structs with `+kubebuilder:default={}`. Otherwise server-side defaults never apply (this bug was caught by a test in Phase 0).
@@ -60,5 +62,8 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 - Flagger rules from the v1.45.0 source (do not re-research): every status write sets the Canary `lastTransitionTime`; every promotion creates a new primary ReplicaSet (random `flagger-id` annotation); the gate checksum is not the revision (identity comes from the live target template).
 - The gate (`/gate/confirm-rollout|confirm-promotion|rollback`, port 8090) answers only from `reservation.Authorize`. `rollback` returns 200 only for a definite enforce-mode refusal; every error means "no rollback".
 - Storage preflight results are `Safe`, `NotApplicable`, `Conflict`, `Unknown` or `Unsupported`; only the first two pass. Never compare storage by claim name: use `storage.IdentityOf`.
-- Kind scenarios (`tests/kind/run.sh`) refuse to run outside GitHub-hosted runners. Never run them locally.
+- Phase E specs (`internal/controller/phase_e_admission_test.go`) run with `-ginkgo.focus "Phase E"`. They render the chart's `rbac.yaml` and `admission.yaml` with the pinned helm (`HELM` env or `bin/helm`) and run the operator impersonated as its ServiceAccount, so the CEL and RBAC that ship are the ones tested.
+- Admission policies (`charts/capacityops/templates/admission.yaml`, phase-e.md): guard every optional CEL field with `has()`. `request.subResource` and `request.dryRun` are absent when empty or false; an unguarded access errors and, with `failurePolicy: Fail`, denies every matching request. Never match scale, status or pods in a policy: production scaling and recovery must stay outside admission. Flagger only scales the target; the primary is never locked.
+- The gate answers 200 at enforce-mode `confirm-rollout` only after the lock probe is refused with `capacityops-lock-confirmed` and the target re-read matches the approved identity (D37). Callers are verified by source IP against live pods (D39).
+- Kind scenarios (`tests/kind/*.sh`) refuse to run outside GitHub-hosted runners. Never run them locally. Phase E: `.github/workflows/kind-e2e.yml` builds the multi-platform image once (artifact, never pushed), then chains `runtime` (amd64, arm64), `gate` (`run.sh`), `hpa`, `security`, `ha`, `helm` (`phase_e.sh`) and `flux`, one Kind job at a time, each at most 30 minutes. The operator is installed from the Helm chart (`install_capacityops` in `tests/kind/lib.sh`).
 - Commit messages are imperative and scoped (e.g. `capacity: add sidecar-aware pod demand`).
