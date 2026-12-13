@@ -340,7 +340,15 @@ ha() {
   wait_for 240 ready_is "$OPERATOR_NS" "$OPERATOR_DEPLOY" 2
   check API.1 "API outage: CapacityOps is Ready again after the API server returns" ready_is "$OPERATOR_NS" "$OPERATOR_DEPLOY" 2
   check API.2 "API outage: the active reservation survives" reservations_are e2e-ha 1
+  # Right after an API server start the policy may not yet resolve its paramKind
+  # (CRD discovery): it then fails closed with a configuration error instead of
+  # the lock message (R38). Measure that window; nothing may be admitted in it.
+  local t0=$SECONDS n0; n0="$(grep -c 'template change ha/a admitted' "$EVIDENCE/steps.log" || true)"
+  wait_for 120 template_change_refused ha a after-outage
+  log "API outage: the lock answered with its own message $((SECONDS - t0)) s after the API server was ready"
   check API.3 "API outage: the lock still holds after recovery" template_change_refused ha a after-outage
+  check API.3a "API outage: no template change of the locked target was admitted while the policy recovered" \
+    test "$(grep -c 'template change ha/a admitted' "$EVIDENCE/steps.log" || true)" = "$n0"
   check API.4 "API outage: production kept serving (primary Ready)" ready_is ha a-primary 2
   wait_for 300 phase_is ha a Succeeded
   check API.5 "API outage: the release completes afterwards" primary_is ha a v3

@@ -1,6 +1,6 @@
 # Phase E: admission guardrails, gate security, break-glass, HA and packaging
 
-Date: 2026-12-13. Branch: `feature/phase-e`. This document is the Phase E design record: what each guardrail guarantees, how it fails, how to operate it, and the evidence for it. Test results are in §11 and in [PROJECT_STATUS.md](../PROJECT_STATUS.md). Architecture decisions D37–D43 and risks R31–R37 are recorded in [architecture §9 and §10](architecture.md).
+Date: 2026-12-13. Branch: `feature/phase-e`. This document is the Phase E design record: what each guardrail guarantees, how it fails, how to operate it, and the evidence for it. Test results are in §11 and in [PROJECT_STATUS.md](../PROJECT_STATUS.md). Architecture decisions D37–D43 and risks R31–R38 are recorded in [architecture §9 and §10](architecture.md).
 
 **Scope.** CapacityOps protects releases inside its supported model: Deployments released by Flagger (Blue/Green, `provider: kubernetes`) or by direct ReleaseRequests, in namespaces selected by a CapacityPolicy. It does not protect arbitrary workloads, pods created outside that model, or StatefulSets.
 
