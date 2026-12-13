@@ -1,0 +1,10 @@
+{{- if .Values.crds.install }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
+{{- $meta := $crd.metadata }}
+{{- $_ := set $meta "annotations" (merge (default (dict) $meta.annotations) (dict "helm.sh/resource-policy" "keep")) }}
+{{- $_ := set $meta "labels" (merge (default (dict) $meta.labels) (dict "app.kubernetes.io/part-of" "capacityops")) }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}

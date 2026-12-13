@@ -1,0 +1,12 @@
+apiVersion: v2
+name: capacityops
+description: Capacity governance for Kubernetes releases (Flagger Blue/Green gate, reservation ledger, revision lock).
+type: application
+version: 0.5.0
+# The image tag defaults to appVersion. No image is published as production-ready yet.
+appVersion: "0.5.0-dev"
+# ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1) is GA since 1.30.
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/arikle-mishmipa/capacityops
+sources:
+  - https://github.com/arikle-mishmipa/capacityops

@@ -1,7 +1,12 @@
 # Build the manager binary
-# Override BASE_IMAGE to build from another registry, e.g. docker.io/library/golang:1.27.4
-ARG BASE_IMAGE=golang:1.27.4
-FROM ${BASE_IMAGE} AS builder
+# Base images are pinned by multi-arch index digest (resolved 2026-12-13).
+# Override BASE_IMAGE to build from another registry or mirror (disconnected
+# installations), e.g. docker.io/library/golang:1.27.4@sha256:...
+ARG BASE_IMAGE=golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5
+ARG RUNTIME_IMAGE=gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+# The builder runs on the build platform and cross-compiles, so an arm64
+# image builds on an amd64 runner without emulation.
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -25,7 +30,11 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ma
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
-FROM gcr.io/distroless/static:nonroot
+# The runtime image has no shell or package manager. It runs as a non-root
+# numeric UID; platforms that assign an arbitrary UID (OpenShift restricted
+# SCC) can override it, since the binary is world-readable and needs no
+# writable home.
+FROM ${RUNTIME_IMAGE}
 WORKDIR /
 COPY --from=builder /workspace/manager .
 USER 65532:65532

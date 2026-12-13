@@ -1,0 +1,38 @@
+{{- if .Values.gate.enabled }}
+# The gate is ClusterIP only; it must never be exposed outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "capacityops.fullname" . }}-gate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "capacityops.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.gate.service.port }}
+      targetPort: gate
+      protocol: TCP
+{{- end }}
+{{- if .Values.metrics.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "capacityops.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "capacityops.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: https
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

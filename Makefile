@@ -67,14 +67,26 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet setup-envtest test-lab ## Run unit and envtest tests (never an existing cluster).
-	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null \
+test: manifests generate fmt vet setup-envtest helm chart-sync test-lab ## Run unit and envtest tests (never an existing cluster).
+	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null HELM="$(HELM)" \
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 .PHONY: test-race
-test-race: setup-envtest ## Run unit and envtest tests with the Go race detector.
-	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null \
+test-race: setup-envtest helm ## Run unit and envtest tests with the Go race detector.
+	USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null HELM="$(HELM)" \
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -race $$(go list ./... | grep -v /e2e)
+
+.PHONY: chart-sync
+chart-sync: manifests ## Copy the generated CRDs and operator ClusterRole into the Helm chart.
+	cp config/crd/bases/*.yaml charts/capacityops/files/crds/
+	cp config/rbac/role.yaml charts/capacityops/files/rbac/role.yaml
+
+.PHONY: chart-check
+chart-check: helm ## Fail if the chart's CRDs or RBAC differ from the generated ones; lint and render the chart.
+	@for f in config/crd/bases/*.yaml; do diff -q "$$f" "charts/capacityops/files/crds/$$(basename $$f)" || exit 1; done
+	@diff -q config/rbac/role.yaml charts/capacityops/files/rbac/role.yaml
+	"$(HELM)" lint --strict charts/capacityops
+	"$(HELM)" template capacityops charts/capacityops --namespace capacityops-system >/dev/null
 
 .PHONY: test-lab
 test-lab: ## Test the lab safety guard (no cluster needed).
@@ -221,6 +233,7 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+HELM ?= $(LOCALBIN)/helm
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
@@ -237,10 +250,16 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.15.0
+HELM_VERSION ?= v4.3.2
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
 	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: helm
+helm: $(HELM) ## Download helm locally if necessary (envtest renders the chart's admission policies with it).
+$(HELM): $(LOCALBIN)
+	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.

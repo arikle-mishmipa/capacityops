@@ -1,0 +1,167 @@
+# CapacityOps Helm values. Secure defaults: non-root, read-only root file
+# system, no privilege escalation, all capabilities dropped, no host access,
+# the gate reachable only from Flagger.
+
+# Two replicas by default: the gate answers on every replica and the
+# controllers fail over through leader election. Correctness never depends on
+# the replica count; the ledger compare-and-swap is authoritative (D12).
+replicaCount: 2
+
+image:
+  repository: ghcr.io/arikle-mishmipa/capacityops
+  # Defaults to the chart appVersion.
+  tag: ""
+  # An image digest (sha256:...) pins the image; it takes precedence over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # Defaults to the full name. The admission policies trust exactly this
+  # ServiceAccount to write ledger and request status.
+  name: ""
+  annotations: {}
+
+rbac:
+  # The operator's ClusterRole is read-only for workloads, quota, HPAs and
+  # storage; it writes only CapacityOps objects, Events and its leader Lease.
+  create: true
+
+crds:
+  # Install and upgrade the two CRDs with the chart. They carry
+  # helm.sh/resource-policy: keep, so `helm uninstall` never deletes them (and
+  # with them every ReleaseRequest and reservation ledger).
+  install: true
+
+leaderElection:
+  enabled: true
+
+logging:
+  # debug, info or error.
+  level: info
+  # json or console.
+  format: json
+
+# Flagger gate (confirm-rollout, confirm-promotion, rollback).
+gate:
+  enabled: true
+  port: 8090
+  maxInFlight: 8
+  service:
+    port: 80
+  # Callers are verified against live Kubernetes state: the source IP of the
+  # connection must belong to a running pod in this namespace, matching this
+  # selector and running as this ServiceAccount. Other callers get 403.
+  callers:
+    verify: true
+    namespace: flagger-system
+    serviceAccount: flagger
+    podSelector:
+      app.kubernetes.io/name: flagger
+
+networkPolicy:
+  # Restrict ingress to the gate port to the Flagger pods above, and keep the
+  # probe and metrics ports reachable only as configured. Needs a CNI that
+  # enforces NetworkPolicy; the gate's caller verification does not.
+  enabled: true
+  # Extra peers allowed to reach the metrics port (when metrics are enabled).
+  metricsFrom: []
+
+admission:
+  # ValidatingAdmissionPolicies (Kubernetes >= 1.30).
+  enabled: true
+  # Revision lock: while a Deployment is the target of a Reserved or Active
+  # ledger entry, its pod template cannot change and it cannot be deleted
+  # (break-glass grants excepted). Scaling and status are never affected.
+  revisionLock: true
+  # The gate answers 200 only after the API server confirms the lock is in
+  # force for that target (a dry-run probe). Turning this off removes that
+  # guarantee; keep it on when revisionLock is on.
+  confirmLock: true
+  # In namespaces selected by an enforce-mode policy, Flagger Canaries must
+  # call the CapacityOps gate (confirm-rollout and confirm-promotion), so the
+  # gate cannot be bypassed by editing the Canary. Needs the Flagger CRD.
+  requireGate: true
+  # Only CapacityOps may write ledger and request status, and only it may
+  # create Flagger-sourced ReleaseRequests.
+  protectStatus: true
+  # Break-glass grants need RBAC on the virtual resource "breakglasses".
+  breakGlass: true
+  # Namespaces the revision lock never evaluates.
+  excludedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  # Fail: the API server refuses a guarded change when a policy cannot be
+  # evaluated. Only template changes and deletions of Deployments, CapacityOps
+  # status writes and policy break-glass edits are guarded; scaling, pods and
+  # unrelated objects never are.
+  failurePolicy: Fail
+
+metrics:
+  # Prometheus-compatible metrics over HTTPS with authentication (port 8443).
+  enabled: false
+  port: 8443
+
+health:
+  port: 8081
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Pod security context. No runAsUser is set, so platforms that assign an
+# arbitrary non-root UID (OpenShift restricted SCC) can run the image.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: health
+  initialDelaySeconds: 15
+  periodSeconds: 20
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: health
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+podDisruptionBudget:
+  # Created only when replicaCount > 1.
+  enabled: true
+  maxUnavailable: 1
+
+# Soft spreading only, so a one-node cluster still schedules every replica.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
+podLabels: {}
+terminationGracePeriodSeconds: 10

@@ -1,0 +1,279 @@
+{{- if .Values.admission.enabled }}
+{{- $op := include "capacityops.operatorUser" . }}
+{{- $name := include "capacityops.fullname" . }}
+{{- if .Values.admission.revisionLock }}
+# Revision lock (Phase E, D37). While a Deployment is the target of a Reserved
+# or Active entry in any CapacityPolicy ledger, its pod template cannot change
+# and it cannot be deleted or re-created, unless an unexpired break-glass
+# grant covers it. Scaling (spec.replicas, the scale subresource) and status
+# are never evaluated. The same policy answers CapacityOps' dry-run lock
+# probe, so the gate approves only once this API server enforces the lock.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-revision-lock
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  failurePolicy: {{ .Values.admission.failurePolicy }}
+  paramKind:
+    apiVersion: capacity.capacityops.io/v1alpha1
+    kind: CapacityPolicy
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["deployments"]
+      - apiGroups: ["capacity.capacityops.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE"]
+        resources: ["releaserequests"]
+  matchConditions:
+    # Deployments: only changes that could start pods of another revision.
+    # ReleaseRequests: only CapacityOps' own dry-run probes.
+    - name: guarded-change
+      expression: >-
+        request.resource.resource == 'releaserequests'
+        ? (has(request.dryRun) && request.dryRun && request.userInfo.username == '{{ $op }}' &&
+           has(object.metadata.annotations) && 'capacityops.io/lock-probe' in object.metadata.annotations)
+        : (request.operation != 'UPDATE' || object.spec.template != oldObject.spec.template)
+  variables:
+    - name: probe
+      expression: "request.resource.resource == 'releaserequests'"
+    - name: subject
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: ns
+      expression: "variables.subject.metadata.namespace"
+    - name: workload
+      expression: >-
+        variables.probe ? object.metadata.annotations['capacityops.io/lock-probe'] : variables.subject.metadata.name
+    - name: locked
+      expression: >-
+        has(params.status) && has(params.status.reservations) &&
+        params.status.reservations.exists(e, e.request.namespace == variables.ns &&
+          e.target.name == variables.workload && e.state != 'Releasing')
+    - name: grant
+      expression: >-
+        has(params.spec.breakGlass) ? params.spec.breakGlass.filter(g, g.namespace == variables.ns &&
+          (!has(g.workload) || g.workload == '' || g.workload == variables.workload) &&
+          !(has(params.status) && has(params.status.breakGlass) &&
+            params.status.breakGlass.exists(s, s.name == g.name && s.state != 'Active'))) : []
+  validations:
+    - expression: "variables.probe || !variables.locked || size(variables.grant) > 0"
+      messageExpression: >-
+        'CapacityOps revision lock: ' + variables.ns + '/' + variables.workload +
+        ' is being released under policy ' + params.metadata.name +
+        '; its pod template cannot change and it cannot be deleted until that release ends' +
+        ' (or a break-glass grant covers it)'
+      reason: Forbidden
+    # The probe is refused exactly when the lock is visible here: the refusal
+    # is the confirmation CapacityOps waits for.
+    - expression: "!variables.probe || !variables.locked"
+      message: "capacityops-lock-confirmed"
+      reason: Forbidden
+  auditAnnotations:
+    - key: break-glass
+      valueExpression: >-
+        !variables.probe && variables.locked && size(variables.grant) > 0
+        ? 'grant ' + variables.grant[0].name + ' by ' + variables.grant[0].requestedBy + ': ' + variables.grant[0].reason
+        : ''
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-revision-lock
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-revision-lock
+  validationActions: ["Deny", "Audit"]
+  paramRef:
+    # Every CapacityPolicy is a parameter: a target is locked if any ledger
+    # holds an open entry for it. No policy at all means no lock.
+    selector: {}
+    parameterNotFoundAction: Allow
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            {{- toYaml .Values.admission.excludedNamespaces | nindent 12 }}
+{{- end }}
+{{- if .Values.admission.requireGate }}
+---
+# Gate wiring (Phase E). In a namespace selected by an enforce-mode
+# CapacityPolicy, a Flagger Canary must call the CapacityOps gate at
+# confirm-rollout and confirm-promotion. Without this, removing the hooks
+# from the Canary would let the next revision roll out unchecked. An Active
+# break-glass grant for the namespace (or the Canary's target) lifts it.
+# Audit-mode namespaces and namespaces no policy selects are never evaluated.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-require-gate
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  failurePolicy: {{ .Values.admission.failurePolicy }}
+  paramKind:
+    apiVersion: capacity.capacityops.io/v1alpha1
+    kind: CapacityPolicy
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["flagger.app"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["canaries"]
+  variables:
+    - name: labels
+      expression: >-
+        has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}
+    - name: sel
+      expression: "params.spec.namespaceSelector"
+    # Label selector semantics (an empty selector selects every namespace).
+    - name: selected
+      expression: >-
+        (!has(variables.sel.matchLabels) || variables.sel.matchLabels.all(k,
+          k in variables.labels && variables.labels[k] == variables.sel.matchLabels[k])) &&
+        (!has(variables.sel.matchExpressions) || variables.sel.matchExpressions.all(e,
+          e.operator == 'In' ? (e.key in variables.labels && variables.labels[e.key] in e.values) :
+          e.operator == 'NotIn' ? (!(e.key in variables.labels) || !(variables.labels[e.key] in e.values)) :
+          e.operator == 'Exists' ? e.key in variables.labels :
+          !(e.key in variables.labels)))
+    - name: enforce
+      expression: "has(params.spec.mode) && params.spec.mode == 'enforce'"
+    - name: hooks
+      expression: >-
+        has(object.spec.analysis) && has(object.spec.analysis.webhooks) ? object.spec.analysis.webhooks : []
+    - name: gate
+      expression: >-
+        '^https?://{{ $name }}-gate\\.{{ .Release.Namespace }}(\\.svc(\\.cluster\\.local)?)?(:[0-9]+)?/gate/'
+    - name: wired
+      expression: >-
+        variables.hooks.exists(w, has(w.type) && w.type == 'confirm-rollout' && w.url.matches(variables.gate + 'confirm-rollout$')) &&
+        variables.hooks.exists(w, has(w.type) && w.type == 'confirm-promotion' && w.url.matches(variables.gate + 'confirm-promotion$'))
+    - name: grant
+      expression: >-
+        has(params.spec.breakGlass) && params.spec.breakGlass.exists(g, g.namespace == namespaceObject.metadata.name &&
+          (!has(g.workload) || g.workload == '' || g.workload == object.spec.targetRef.name) &&
+          !(has(params.status) && has(params.status.breakGlass) &&
+            params.status.breakGlass.exists(s, s.name == g.name && s.state != 'Active')))
+  validations:
+    - expression: "!variables.enforce || !variables.selected || variables.wired || variables.grant"
+      messageExpression: >-
+        'CapacityOps: namespace ' + namespaceObject.metadata.name + ' is enforced by policy ' + params.metadata.name +
+        '; the Canary must call the CapacityOps gate at confirm-rollout and confirm-promotion ({{ $name }}-gate.{{ .Release.Namespace }}/gate/...)'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-require-gate
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-require-gate
+  validationActions: ["Deny"]
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+{{- end }}
+{{- if .Values.admission.protectStatus }}
+---
+# Ledger and approval integrity. Only CapacityOps writes CapacityPolicy and
+# ReleaseRequest status, and only it creates Flagger-sourced ReleaseRequests
+# (the ones its gate answers from). RBAC already withholds these from
+# ordinary users; this also covers users who hold broad RBAC.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-status-integrity
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  failurePolicy: {{ .Values.admission.failurePolicy }}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["capacity.capacityops.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["capacitypolicies/status", "releaserequests/status"]
+      - apiGroups: ["capacity.capacityops.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE"]
+        resources: ["releaserequests"]
+  matchConditions:
+    - name: guarded
+      expression: >-
+        (has(request.subResource) && request.subResource == 'status') ||
+        (has(object.spec.source) && object.spec.source == 'Flagger')
+  validations:
+    - expression: "request.userInfo.username == '{{ $op }}'"
+      messageExpression: >-
+        has(request.subResource) && request.subResource == 'status'
+        ? 'only CapacityOps writes ' + request.resource.resource + ' status'
+        : 'only the CapacityOps gate creates Flagger ReleaseRequests; submit a direct request (spec.source Direct) instead'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-status-integrity
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-status-integrity
+  validationActions: ["Deny"]
+{{- end }}
+{{- if .Values.admission.breakGlass }}
+---
+# Break-glass authorization. Every grant added or changed in a CapacityPolicy
+# must name the requesting user and the user must be allowed to "create"
+# the virtual resource "breakglasses" in the grant's namespace. Removing a
+# grant is always allowed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-breakglass
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  failurePolicy: {{ .Values.admission.failurePolicy }}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["capacity.capacityops.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["capacitypolicies"]
+  variables:
+    - name: before
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.spec.breakGlass) ? oldObject.spec.breakGlass : []
+    - name: added
+      expression: >-
+        has(object.spec.breakGlass) ? object.spec.breakGlass.filter(g, !(g in variables.before)) : []
+  validations:
+    - expression: "variables.added.all(g, g.requestedBy == request.userInfo.username)"
+      messageExpression: "'break-glass: requestedBy must be the requesting user, ' + request.userInfo.username"
+      reason: Forbidden
+    - expression: >-
+        variables.added.all(g, authorizer.group('capacity.capacityops.io').resource('breakglasses')
+          .namespace(g.namespace).check('create').allowed())
+      messageExpression: >-
+        'break-glass: ' + request.userInfo.username +
+        ' may not create breakglasses in the namespaces of the added grants'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-breakglass
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-breakglass
+  validationActions: ["Deny"]
+{{- end }}
+{{- end }}

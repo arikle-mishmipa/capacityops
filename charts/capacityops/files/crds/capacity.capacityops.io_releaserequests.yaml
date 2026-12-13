@@ -1,0 +1,776 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: releaserequests.capacity.capacityops.io
+spec:
+  group: capacity.capacityops.io
+  names:
+    kind: ReleaseRequest
+    listKind: ReleaseRequestList
+    plural: releaserequests
+    shortNames:
+    - rr
+    singular: releaserequest
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.target.name
+      name: Target
+      type: string
+    - jsonPath: .spec.revision
+      name: Revision
+      type: string
+    - jsonPath: .status.identity.revision
+      name: Identity
+      priority: 1
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.decision
+      name: Decision
+      type: string
+    - jsonPath: .status.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.limitingConstraint.resource
+      name: Limit
+      priority: 1
+      type: string
+    - jsonPath: .status.storage.decision
+      name: Storage
+      priority: 1
+      type: string
+    - jsonPath: .status.queuePosition
+      name: Queue
+      priority: 1
+      type: integer
+    - jsonPath: .status.reservation.state
+      name: Reservation
+      priority: 1
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ReleaseRequest is the Schema for the releaserequests API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ReleaseRequestSpec defines the desired release. The whole spec is immutable
+              after creation, except cancel, which may only change from false to true (D20).
+              An approval is bound to exactly this spec and to the identity CapacityOps
+              computes from the live workload (status.identity).
+            properties:
+              baseline:
+                description: |-
+                  Baseline is the production workload holding the OLD pod template (the Blue
+                  side; for Flagger, the <target>-primary Deployment). Optional for Manual.
+                properties:
+                  apiVersion:
+                    default: apps/v1
+                    type: string
+                  kind:
+                    default: Deployment
+                    enum:
+                    - Deployment
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID pins the exact object; if set and it does not
+                      match, the request fails.
+                    type: string
+                required:
+                - name
+                type: object
+              cancel:
+                description: |-
+                  Cancel requests cancellation. It cannot be reverted. A reservation is
+                  released once no pod of the release remains.
+                type: boolean
+              expectedIdentity:
+                description: |-
+                  ExpectedIdentity pins the release to one exact workload specification.
+                  When set, CapacityOps evaluates the release only while the live target's
+                  computed identity equals this value; otherwise the release is superseded.
+                pattern: ^sha256:[0-9a-f]{64}$
+                type: string
+              flagger:
+                description: FlaggerReference links a ReleaseRequest to a Flagger
+                  Canary.
+                properties:
+                  canaryName:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  checksum:
+                    description: |-
+                      Checksum is the checksum Flagger sent to the confirm-rollout webhook. It is
+                      informational only: it often names the PREVIOUS revision (E1) and is never
+                      used as the release identity (D8, D20).
+                    maxLength: 128
+                    type: string
+                required:
+                - canaryName
+                type: object
+              replicas:
+                description: |-
+                  Replicas overrides the number of Green replicas. By default CapacityOps
+                  uses the replica count the deployment tool will actually start with
+                  (for Flagger: target replicas, else primary replicas without HPA, else
+                  HPA minReplicas).
+                format: int32
+                maximum: 10000
+                minimum: 1
+                type: integer
+              revision:
+                description: |-
+                  Revision is a human-readable label for the release (image tag, Git SHA).
+                  It is NOT the release identity: CapacityOps computes that from the live
+                  workload specification (status.identity.revision).
+                maxLength: 253
+                minLength: 1
+                type: string
+              source:
+                default: Manual
+                description: ReleaseSource identifies who created the ReleaseRequest.
+                enum:
+                - Manual
+                - Flagger
+                type: string
+              strategy:
+                default: BlueGreen
+                description: ReleaseStrategy is the deployment strategy of a release.
+                enum:
+                - BlueGreen
+                - RollingUpdate
+                type: string
+              target:
+                description: |-
+                  Target is the workload that holds the NEW pod template (the Green side;
+                  for Flagger, the canary target Deployment).
+                properties:
+                  apiVersion:
+                    default: apps/v1
+                    type: string
+                  kind:
+                    default: Deployment
+                    enum:
+                    - Deployment
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID pins the exact object; if set and it does not
+                      match, the request fails.
+                    type: string
+                required:
+                - name
+                type: object
+            required:
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: target is immutable
+              rule: self.target == oldSelf.target
+            - message: baseline is immutable
+              rule: has(self.baseline) == has(oldSelf.baseline) && (!has(self.baseline)
+                || self.baseline == oldSelf.baseline)
+            - message: revision is immutable
+              rule: has(self.revision) == has(oldSelf.revision) && (!has(self.revision)
+                || self.revision == oldSelf.revision)
+            - message: expectedIdentity is immutable
+              rule: has(self.expectedIdentity) == has(oldSelf.expectedIdentity) &&
+                (!has(self.expectedIdentity) || self.expectedIdentity == oldSelf.expectedIdentity)
+            - message: strategy is immutable
+              rule: has(self.strategy) == has(oldSelf.strategy) && (!has(self.strategy)
+                || self.strategy == oldSelf.strategy)
+            - message: replicas is immutable
+              rule: has(self.replicas) == has(oldSelf.replicas) && (!has(self.replicas)
+                || self.replicas == oldSelf.replicas)
+            - message: source is immutable
+              rule: has(self.source) == has(oldSelf.source) && (!has(self.source)
+                || self.source == oldSelf.source)
+            - message: flagger is immutable
+              rule: has(self.flagger) == has(oldSelf.flagger) && (!has(self.flagger)
+                || self.flagger == oldSelf.flagger)
+            - message: cancel cannot be reverted
+              rule: '!has(oldSelf.cancel) || !oldSelf.cancel || (has(self.cancel)
+                && self.cancel)'
+            - message: flagger is required when source is Flagger
+              rule: '!has(self.source) || self.source != ''Flagger'' || has(self.flagger)'
+          status:
+            description: ReleaseRequestStatus defines the observed state of ReleaseRequest.
+            properties:
+              approvalExpiresAt:
+                description: ApprovalExpiresAt is when an unused approval lapses.
+                format: date-time
+                type: string
+              approvedAt:
+                format: date-time
+                type: string
+              available:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  Available is the smallest remaining capacity per resource over all
+                  evaluated constraints, before this release (hard - used - reserved -
+                  headroom). Constraints are never summed.
+                type: object
+              candidatePodCharge:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  CandidatePodCharge is the quota charge of one Green pod, by quota resource
+                  name, after LimitRange defaults and RuntimeClass overhead.
+                type: object
+              candidateReplicas:
+                description: CandidateReplicas is the number of Green pods the deployment
+                  tool starts.
+                format: int32
+                type: integer
+              completedAt:
+                format: date-time
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              constraints:
+                description: Constraints lists the result per constraint and resource.
+                items:
+                  description: |-
+                    ConstraintEvaluation is the result for one capacity constraint (a quota
+                    domain such as a ResourceQuota) and one resource name. For Evaluated entries:
+                    Remaining = Hard - Used - Reserved - Headroom - Required, and Fits is
+                    Remaining >= 0.
+                  properties:
+                    domain:
+                      description: Domain identifies the constraint, e.g. "ResourceQuota/team-a/compute".
+                      maxLength: 512
+                      type: string
+                    fits:
+                      type: boolean
+                    hard:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    headroom:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Headroom is protected production HPA growth.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    message:
+                      maxLength: 512
+                      type: string
+                    remaining:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    required:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Required is this release's outstanding peak demand.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    reserved:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Reserved is outstanding reservations of other releases.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    resource:
+                      description: ResourceName is the name identifying various resources
+                        in a ResourceList.
+                      type: string
+                    status:
+                      description: ConstraintStatus is how one constraint and resource
+                        was treated.
+                      enum:
+                      - Evaluated
+                      - NotAffected
+                      - SkippedByPolicy
+                      - Unsupported
+                      - Unknown
+                      type: string
+                    used:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - domain
+                  - resource
+                  - status
+                  type: object
+                maxItems: 128
+                type: array
+              decision:
+                description: Decision is the outcome of a capacity evaluation.
+                enum:
+                - Fits
+                - Insufficient
+                - Unsafe
+                - Unknown
+                - Unsupported
+                type: string
+              findings:
+                description: |-
+                  Findings lists assumptions, unsupported inputs and invalid inputs.
+                  Approval never implies the pods will schedule: node capacity is not evaluated.
+                items:
+                  description: Finding is an assumption, limitation or problem behind
+                    a decision.
+                  properties:
+                    code:
+                      description: Code is a stable machine-readable identifier, e.g.
+                        "PodLevelResources".
+                      maxLength: 64
+                      type: string
+                    kind:
+                      description: FindingKind classifies a finding attached to a
+                        decision.
+                      enum:
+                      - Assumption
+                      - Unsupported
+                      - Invalid
+                      - Info
+                      type: string
+                    message:
+                      maxLength: 1024
+                      type: string
+                  required:
+                  - code
+                  - kind
+                  - message
+                  type: object
+                maxItems: 32
+                type: array
+              identity:
+                description: Identity is the release identity CapacityOps computed
+                  (D20).
+                properties:
+                  demandDigest:
+                    description: |-
+                      DemandDigest hashes the effective per-pod quota charge and replica counts.
+                      It changes when LimitRange defaults, RuntimeClass overhead or replica
+                      counts change, even if the workload did not.
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
+                  revision:
+                    description: |-
+                      Revision hashes the canonical workload specification: pod template,
+                      rollout strategy, whether replicas is set, and tracked configuration.
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
+                required:
+                - demandDigest
+                - revision
+                type: object
+              lastEvaluatedAt:
+                format: date-time
+                type: string
+              limitingConstraint:
+                description: |-
+                  LimitingConstraint is the constraint with the least remaining capacity
+                  relative to its hard limit (the first one to fail).
+                properties:
+                  domain:
+                    maxLength: 512
+                    type: string
+                  resource:
+                    description: ResourceName is the name identifying various resources
+                      in a ResourceList.
+                    type: string
+                required:
+                - domain
+                - resource
+                type: object
+              mode:
+                description: Mode is the enforcement mode that applied to the last
+                  evaluation.
+                enum:
+                - audit
+                - enforce
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                description: ReleasePhase is the lifecycle phase of a ReleaseRequest.
+                enum:
+                - Requested
+                - Queued
+                - Approved
+                - Deploying
+                - Completed
+                - Failed
+                - Expired
+                - Cancelled
+                - Superseded
+                type: string
+              policy:
+                description: Policy is the name of the CapacityPolicy that applied.
+                type: string
+              protectedHeadroom:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  ProtectedHeadroom is the production HPA growth capacity protected in the
+                  namespace (largest value over all constraints, per resource).
+                type: object
+              queuePosition:
+                description: |-
+                  QueuePosition is the 1-based position among this namespace's waiting
+                  requests (FIFO by creation time, then name, then UID).
+                format: int32
+                type: integer
+              queuedAt:
+                format: date-time
+                type: string
+              reason:
+                description: Reason is a human-readable explanation of the decision.
+                type: string
+              reasonCode:
+                description: ReasonCode is a stable machine-readable reason, e.g.
+                  "InsufficientQuota".
+                maxLength: 64
+                type: string
+              required:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  Required is the outstanding peak demand that the approval reserves
+                  (the maximum over reserved stages, minus what the release already uses).
+                type: object
+              reservation:
+                description: |-
+                  Reservation mirrors this release's entry in the authoritative ledger
+                  (CapacityPolicy status, D12). It is a copy for humans: it never authorizes a
+                  rollout by itself, and it does not prevent unmanaged workloads from
+                  consuming quota.
+                properties:
+                  expiresAt:
+                    format: date-time
+                    type: string
+                  id:
+                    description: ID is the ledger entry ID.
+                    maxLength: 80
+                    type: string
+                  peak:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: Peak is the reserved peak over the reserved rollout
+                      stages.
+                    type: object
+                  policy:
+                    description: Policy is the CapacityPolicy whose ledger holds the
+                      entry.
+                    maxLength: 253
+                    type: string
+                  reservedAt:
+                    format: date-time
+                    type: string
+                  resources:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Resources is the outstanding reserved amount (peak demand minus what
+                      the release's own pods already consume).
+                    type: object
+                  state:
+                    description: ReservationState is the lifecycle state of a ledger
+                      reservation.
+                    enum:
+                    - Reserved
+                    - Active
+                    - Releasing
+                    type: string
+                type: object
+              stages:
+                description: Stages lists the additional demand of each rollout stage.
+                items:
+                  description: |-
+                    StageDemand is the additional quota charge of one rollout stage, relative to
+                    the usage before the release started.
+                  properties:
+                    additional:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: Additional is the stage's peak additional charge,
+                        by quota resource name.
+                      type: object
+                    description:
+                      maxLength: 512
+                      type: string
+                    name:
+                      description: StageName names a rollout stage with its own capacity
+                        demand.
+                      enum:
+                      - Candidate
+                      - Validation
+                      - Promotion
+                      - Rollback
+                      - Cleanup
+                      type: string
+                    reserved:
+                      description: Reserved is true when this stage is part of the
+                        approval (policy).
+                      type: boolean
+                  required:
+                  - name
+                  - reserved
+                  type: object
+                maxItems: 8
+                type: array
+              storage:
+                description: Storage is the storage safety preflight result.
+                properties:
+                  conflicts:
+                    description: Conflicts lists the problems found, worst first.
+                    items:
+                      description: StorageIssue is one storage problem found by the
+                        preflight.
+                      properties:
+                        identity:
+                          maxLength: 256
+                          type: string
+                        message:
+                          maxLength: 1024
+                          type: string
+                        reasonCode:
+                          maxLength: 64
+                          type: string
+                        stage:
+                          description: Stage is the first rollout stage at which the
+                            problem occurs.
+                          enum:
+                          - Candidate
+                          - Validation
+                          - Promotion
+                          - Rollback
+                          - Cleanup
+                          type: string
+                        users:
+                          description: Users lists up to 8 pods (and planned pods)
+                            that would share the storage.
+                          items:
+                            type: string
+                          maxItems: 8
+                          type: array
+                        volume:
+                          maxLength: 63
+                          type: string
+                      required:
+                      - message
+                      - reasonCode
+                      type: object
+                    maxItems: 16
+                    type: array
+                  decision:
+                    description: StorageDecision is the outcome of the storage safety
+                      preflight.
+                    enum:
+                    - NotApplicable
+                    - Safe
+                    - Conflict
+                    - Unknown
+                    - Unsupported
+                    type: string
+                  digest:
+                    description: Digest hashes the storage facts the assessment depends
+                      on.
+                    maxLength: 80
+                    type: string
+                  message:
+                    maxLength: 1024
+                    type: string
+                  reasonCode:
+                    description: ReasonCode is a stable code, e.g. "SharedWritableVolume".
+                    maxLength: 64
+                    type: string
+                  volumes:
+                    description: Volumes lists the new template's persistent volumes.
+                    items:
+                      description: StorageVolume describes one persistent volume of
+                        the new template.
+                      properties:
+                        accessModes:
+                          items:
+                            type: string
+                          maxItems: 4
+                          type: array
+                        claim:
+                          maxLength: 253
+                          type: string
+                        identity:
+                          description: |-
+                            Identity names the underlying storage without exposing it: the CSI
+                            driver (or volume source type) and a hash of the volume handle.
+                          maxLength: 256
+                          type: string
+                        persistentVolume:
+                          maxLength: 253
+                          type: string
+                        readOnly:
+                          description: ReadOnly is true when the new template only
+                            reads the volume.
+                          type: boolean
+                        storageClass:
+                          maxLength: 253
+                          type: string
+                        users:
+                          description: |-
+                            Users is the largest number of pods that would use the storage at the
+                            same time during the rollout, including planned pods.
+                          format: int32
+                          type: integer
+                        volume:
+                          description: Volume is the pod volume name.
+                          maxLength: 63
+                          type: string
+                        volumeMode:
+                          maxLength: 16
+                          type: string
+                      required:
+                      - readOnly
+                      - volume
+                      type: object
+                    maxItems: 16
+                    type: array
+                required:
+                - decision
+                - message
+                - reasonCode
+                type: object
+              targetUID:
+                description: TargetUID is the resolved UID of the target workload.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

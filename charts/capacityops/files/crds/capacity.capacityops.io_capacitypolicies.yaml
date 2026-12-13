@@ -1,0 +1,710 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: capacitypolicies.capacity.capacityops.io
+spec:
+  group: capacity.capacityops.io
+  names:
+    kind: CapacityPolicy
+    listKind: CapacityPolicyList
+    plural: capacitypolicies
+    shortNames:
+    - cpol
+    singular: capacitypolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.matchedNamespaces
+      name: Namespaces
+      type: integer
+    - jsonPath: .spec.maxConcurrentRollouts
+      name: MaxConcurrent
+      type: integer
+    - jsonPath: .status.reservationCount
+      name: Reservations
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: CapacityPolicy is the Schema for the capacitypolicies API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: CapacityPolicySpec defines capacity governance for a set
+              of namespaces.
+            properties:
+              approvalTTL:
+                default: 10m
+                description: |-
+                  ApprovalTTL is how long an approval (and its reservation) stays valid if
+                  the rollout does not start deploying.
+                type: string
+              breakGlass:
+                description: |-
+                  BreakGlass lists emergency grants. A grant lifts the revision lock (the
+                  admission policy that refuses template changes and deletion of a target
+                  with an open reservation) for one workload, or for every workload of one
+                  namespace, until it expires. It never removes a reservation. Adding a
+                  grant needs the "create" permission on the virtual resource
+                  "breakglasses" in the grant's namespace, and requestedBy must be the
+                  requesting user; the capacityops-breakglass admission policy checks both.
+                items:
+                  description: BreakGlassGrant is one emergency exception to the revision
+                    lock.
+                  properties:
+                    expiresAt:
+                      description: |-
+                        ExpiresAt ends the grant. CapacityOps marks the grant Expired then; at
+                        most MaxBreakGlassTTL (24h) after CapacityOps first observes it.
+                      format: date-time
+                      type: string
+                    name:
+                      description: Name identifies the grant.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    namespace:
+                      description: Namespace the grant applies to.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    reason:
+                      description: Reason is the mandatory justification, kept as
+                        audit evidence.
+                      maxLength: 1024
+                      minLength: 10
+                      type: string
+                    requestedBy:
+                      description: |-
+                        RequestedBy is the user who added the grant. Admission requires it to
+                        equal the requesting user.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    workload:
+                      description: |-
+                        Workload is the Deployment the grant applies to. Empty means every
+                        locked Deployment of the namespace.
+                      maxLength: 253
+                      type: string
+                  required:
+                  - expiresAt
+                  - name
+                  - namespace
+                  - reason
+                  - requestedBy
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              hpaProtection:
+                default: {}
+                description: HPAProtection protects production HPA scale-out capacity.
+                properties:
+                  mode:
+                    default: NextScaleUp
+                    description: |-
+                      Mode selects the protection model. NextScaleUp gives limited protection
+                      (one scale-up step), not growth to maxReplicas.
+                    enum:
+                    - None
+                    - NextScaleUp
+                    - MaxReplicas
+                    - FixedReplicas
+                    - Percentage
+                    type: string
+                  percentage:
+                    description: Percentage of current replicas protected per HPA
+                      when Mode is Percentage.
+                    format: int32
+                    maximum: 1000
+                    minimum: 1
+                    type: integer
+                  replicas:
+                    description: Replicas is the number of extra pods protected per
+                      HPA when Mode is FixedReplicas.
+                    format: int32
+                    maximum: 10000
+                    minimum: 1
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: replicas is required when mode is FixedReplicas
+                  rule: '!has(self.mode) || self.mode != ''FixedReplicas'' || has(self.replicas)'
+                - message: replicas is only allowed when mode is FixedReplicas
+                  rule: '!has(self.replicas) || (has(self.mode) && self.mode == ''FixedReplicas'')'
+                - message: percentage is required when mode is Percentage
+                  rule: '!has(self.mode) || self.mode != ''Percentage'' || has(self.percentage)'
+                - message: percentage is only allowed when mode is Percentage
+                  rule: '!has(self.percentage) || (has(self.mode) && self.mode ==
+                    ''Percentage'')'
+              maxConcurrentRollouts:
+                default: 1
+                description: |-
+                  MaxConcurrentRollouts is the maximum number of approved or deploying
+                  managed releases per namespace.
+                format: int32
+                maximum: 100
+                minimum: 1
+                type: integer
+              mode:
+                default: audit
+                description: |-
+                  Mode is audit (report only, no gate webhook needed: D10) or enforce
+                  (queue releases that do not fit).
+                enum:
+                - audit
+                - enforce
+                type: string
+              namespaceSelector:
+                description: |-
+                  NamespaceSelector selects the namespaces this policy governs.
+                  An empty selector matches all namespaces. In the MVP a namespace must be
+                  governed by exactly one policy (D15).
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+              promotion:
+                default: {}
+                description: Promotion controls whether post-candidate demand is reserved.
+                properties:
+                  reserve:
+                    default: true
+                    description: |-
+                      Reserve includes promotion, rollback and cleanup demand in the approval
+                      (the peak over all rollout stages). When false only the candidate stage is
+                      checked, and a promotion may later be refused by quota (R7).
+                    type: boolean
+                type: object
+              queueTimeout:
+                default: 1h
+                description: QueueTimeout is how long a release may stay Queued before
+                  it is marked Failed.
+                type: string
+              resources:
+                default: {}
+                description: Resources selects the quota dimensions to validate.
+                properties:
+                  cpu:
+                    default: true
+                    description: CPU validates requests.cpu / cpu / limits.cpu quotas.
+                    type: boolean
+                  ephemeralStorage:
+                    default: true
+                    description: |-
+                      EphemeralStorage validates requests.ephemeral-storage / ephemeral-storage /
+                      limits.ephemeral-storage quotas.
+                    type: boolean
+                  limits:
+                    default: true
+                    description: |-
+                      Limits also validates limits.* quotas (requests are validated when the
+                      dimension is enabled).
+                    type: boolean
+                  memory:
+                    default: true
+                    description: Memory validates requests.memory / memory / limits.memory
+                      quotas.
+                    type: boolean
+                  pods:
+                    default: true
+                    description: Pods validates the pods and count/pods quotas.
+                    type: boolean
+                type: object
+            required:
+            - namespaceSelector
+            type: object
+            x-kubernetes-validations:
+            - message: queueTimeout must be at least 1s
+              rule: '!has(self.queueTimeout) || duration(self.queueTimeout) >= duration(''1s'')'
+            - message: approvalTTL must be between 1s and 24h
+              rule: '!has(self.approvalTTL) || (duration(self.approvalTTL) >= duration(''1s'')
+                && duration(self.approvalTTL) <= duration(''24h''))'
+          status:
+            description: CapacityPolicyStatus defines the observed state of CapacityPolicy.
+            properties:
+              breakGlass:
+                description: BreakGlass is the observed state of each break-glass
+                  grant.
+                items:
+                  description: |-
+                    BreakGlassStatus is CapacityOps' observation of one grant. The revision
+                    lock honors a grant unless its status says Expired or Invalid, so a grant
+                    works while CapacityOps is down (an expired grant then stays usable until
+                    CapacityOps is back: R33).
+                  properties:
+                    digest:
+                      description: Digest identifies the grant's content when first
+                        observed.
+                      maxLength: 64
+                      type: string
+                    firstObserved:
+                      description: FirstObserved is when CapacityOps first saw the
+                        grant.
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 256
+                      type: string
+                    name:
+                      maxLength: 63
+                      type: string
+                    state:
+                      description: BreakGlassState is the observed state of a grant.
+                      enum:
+                      - Active
+                      - Expired
+                      - Invalid
+                      type: string
+                  required:
+                  - firstObserved
+                  - name
+                  - state
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              conflictingNamespaces:
+                description: |-
+                  ConflictingNamespaces lists (up to 16) selected namespaces that another
+                  policy also selects. No reservation is made in them (D15).
+                items:
+                  type: string
+                maxItems: 16
+                type: array
+              matchedNamespaces:
+                description: MatchedNamespaces is the number of namespaces currently
+                  selected.
+                format: int32
+                type: integer
+              observedGeneration:
+                format: int64
+                type: integer
+              reservationCount:
+                description: ReservationCount is the number of ledger entries.
+                format: int32
+                type: integer
+              reservations:
+                description: |-
+                  Reservations is the authoritative reservation ledger (D12). Only
+                  CapacityOps writes it, always with a compare-and-swap on the policy's
+                  resourceVersion. A ReleaseRequest is authorized only by a matching entry here.
+                items:
+                  description: |-
+                    LedgerReservation is one entry of the authoritative reservation ledger (D12).
+                    It is logical bookkeeping between CapacityOps-managed releases: it does NOT
+                    hold Kubernetes quota, and unmanaged workloads can still consume the capacity
+                    it accounts for.
+                  properties:
+                    attributablePods:
+                      description: |-
+                        AttributablePods caps how many of the target's pods of this revision
+                        offset Peak: the pods the plan creates on the target (BlueGreen: Green's
+                        planned replicas; RollingUpdate: the replaced production pods). Pods
+                        beyond it are unplanned growth: in quota usage, not covered by the plan.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    attributablePromotedPods:
+                      description: |-
+                        AttributablePromotedPods caps how many new-template production pods
+                        offset Peak during a BlueGreen promotion (N_p + h). It is set only for
+                        releases whose lifecycle CapacityOps follows (Flagger), where the
+                        promoted pods can be identified; otherwise promoted pods stay reserved
+                        until the release ends (R18).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    baseline:
+                      description: ReservedWorkload identifies a workload of a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    claimedAt:
+                      format: date-time
+                      type: string
+                    createdAt:
+                      format: date-time
+                      type: string
+                    domains:
+                      description: |-
+                        Domains are the stable IDs of the constraint domains (quotas) the release
+                        was evaluated against. Evidence only: pods are charged to every domain
+                        covering their namespace, so accounting matches by namespace and scope.
+                      items:
+                        type: string
+                      maxItems: 32
+                      type: array
+                    evidence:
+                      description: ReservationEvidence records the capacity decision
+                        behind a reservation.
+                      properties:
+                        decision:
+                          description: Decision is the outcome of a capacity evaluation.
+                          enum:
+                          - Fits
+                          - Insufficient
+                          - Unsafe
+                          - Unknown
+                          - Unsupported
+                          type: string
+                        evaluatedAt:
+                          format: date-time
+                          type: string
+                        limiting:
+                          description: ConstraintReference names one constraint and
+                            resource.
+                          properties:
+                            domain:
+                              maxLength: 512
+                              type: string
+                            resource:
+                              description: ResourceName is the name identifying various
+                                resources in a ResourceList.
+                              type: string
+                          required:
+                          - domain
+                          - resource
+                          type: object
+                        limitingRemaining:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: |-
+                            LimitingRemaining is the capacity left on the limiting constraint after
+                            this release.
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        reasonCode:
+                          maxLength: 64
+                          type: string
+                        storageDecision:
+                          description: |-
+                            StorageDecision is the storage preflight outcome the reservation was
+                            granted with (architecture §5.10).
+                          enum:
+                          - NotApplicable
+                          - Safe
+                          - Conflict
+                          - Unknown
+                          - Unsupported
+                          type: string
+                        storageDigest:
+                          description: |-
+                            StorageDigest binds the reservation to the storage facts it was
+                            evaluated on (claims, bound volumes, access and volume modes, read-only
+                            mounts). A change produces a new digest and a new evaluation.
+                          maxLength: 80
+                          type: string
+                      required:
+                      - decision
+                      - evaluatedAt
+                      - reasonCode
+                      type: object
+                    expiresAt:
+                      description: ExpiresAt applies only to Reserved (unclaimed)
+                        entries.
+                      format: date-time
+                      type: string
+                    id:
+                      description: |-
+                        ID is "rr-<request UID>". A request UID is never reused, so a recreated
+                        request with the same name gets a new entry.
+                      maxLength: 80
+                      type: string
+                    identity:
+                      description: ReleaseIdentity is the deterministic identity CapacityOps
+                        computed for the release.
+                      properties:
+                        demandDigest:
+                          description: |-
+                            DemandDigest hashes the effective per-pod quota charge and replica counts.
+                            It changes when LimitRange defaults, RuntimeClass overhead or replica
+                            counts change, even if the workload did not.
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                        revision:
+                          description: |-
+                            Revision hashes the canonical workload specification: pod template,
+                            rollout strategy, whether replicas is set, and tracked configuration.
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                      required:
+                      - demandDigest
+                      - revision
+                      type: object
+                    outstanding:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: |-
+                        Outstanding is Peak minus the charge of the release's own pods that
+                        already exist (and are therefore in quota usage), floored at zero. Other
+                        releases' evaluations count Outstanding, never Peak.
+                      type: object
+                    peak:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: Peak is the reserved peak over all reserved rollout
+                        stages.
+                      type: object
+                    podCharge:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: PodCharge is the quota charge of one new-template
+                        pod.
+                      type: object
+                    podScope:
+                      description: ReservedPodScope holds the pod attributes that
+                        quota scopes select on.
+                      properties:
+                        bestEffort:
+                          type: boolean
+                        crossNamespaceAffinity:
+                          type: boolean
+                        priorityClassName:
+                          maxLength: 253
+                          type: string
+                        terminating:
+                          type: boolean
+                      type: object
+                    policyGeneration:
+                      format: int64
+                      type: integer
+                    policyUID:
+                      description: PolicyUID and PolicyGeneration identify the policy
+                        version the decision used.
+                      type: string
+                    releaseReason:
+                      maxLength: 64
+                      type: string
+                    releasingSince:
+                      format: date-time
+                      type: string
+                    request:
+                      description: ReservationOwner identifies the ReleaseRequest
+                        that owns a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        namespace:
+                          maxLength: 63
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      - uid
+                      type: object
+                    state:
+                      description: ReservationState is the lifecycle state of a ledger
+                        reservation.
+                      enum:
+                      - Reserved
+                      - Active
+                      - Releasing
+                      type: string
+                    strategy:
+                      description: ReleaseStrategy is the deployment strategy of a
+                        release.
+                      enum:
+                      - BlueGreen
+                      - RollingUpdate
+                      type: string
+                    target:
+                      description: ReservedWorkload identifies a workload of a reservation.
+                      properties:
+                        name:
+                          maxLength: 253
+                          type: string
+                        uid:
+                          description: |-
+                            UID is a type that holds unique ID values, including UUIDs.  Because we
+                            don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                            intent and helps make sure that UIDs and names do not get conflated.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - createdAt
+                  - evidence
+                  - id
+                  - identity
+                  - policyGeneration
+                  - policyUID
+                  - request
+                  - state
+                  - strategy
+                  - target
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

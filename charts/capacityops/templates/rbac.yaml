@@ -1,0 +1,127 @@
+{{- if .Values.rbac.create }}
+{{- $role := .Files.Get "files/rbac/role.yaml" | fromYaml }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "capacityops.fullname" . }}-manager
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+# Generated from the controller's RBAC markers (config/rbac/role.yaml).
+rules:
+  {{- toYaml $role.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "capacityops.fullname" . }}-manager
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "capacityops.fullname" . }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "capacityops.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election, in the release namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "capacityops.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "capacityops.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "capacityops.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "capacityops.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.metrics.enabled }}
+---
+# Authenticated metrics: the manager reviews callers' tokens.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "capacityops.fullname" . }}-metrics-auth
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "capacityops.fullname" . }}-metrics-auth
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "capacityops.fullname" . }}-metrics-auth
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "capacityops.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "capacityops.fullname" . }}-metrics-reader
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+{{- end }}
+---
+# For people, not for the operator. Bind it in a namespace (RoleBinding) to
+# let someone add break-glass grants for that namespace. Adding a grant also
+# needs update on CapacityPolicies (a cluster-scoped object).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "capacityops.fullname" . }}-breakglass
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["capacity.capacityops.io"]
+    resources: ["breakglasses"]
+    verbs: ["create"]
+---
+# Read-only access to releases and policies, for application teams.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "capacityops.fullname" . }}-viewer
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["capacity.capacityops.io"]
+    resources: ["releaserequests", "releaserequests/status", "capacitypolicies", "capacitypolicies/status"]
+    verbs: ["get", "list", "watch"]
+{{- end }}

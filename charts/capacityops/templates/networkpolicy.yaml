@@ -1,0 +1,40 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress to CapacityOps pods: the gate port only from the Flagger pods,
+# metrics only from the configured peers, nothing else from other pods.
+# Kubelet probes come from the node itself, which NetworkPolicy
+# implementations allow. Enforcement needs a CNI that implements
+# NetworkPolicy. This is network filtering, not authentication: the
+# gate also verifies each caller against live pod state.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "capacityops.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "capacityops.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "capacityops.selectorLabels" . | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    {{- if .Values.gate.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.gate.callers.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.gate.callers.podSelector | nindent 14 }}
+      ports:
+        - port: gate
+          protocol: TCP
+    {{- end }}
+    {{- if and .Values.metrics.enabled .Values.networkPolicy.metricsFrom }}
+    - from:
+        {{- toYaml .Values.networkPolicy.metricsFrom | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
+{{- end }}
