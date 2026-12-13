@@ -93,7 +93,12 @@ type Handler struct {
 	Writer  client.Writer
 	Decider Decider
 	Log     logr.Logger
-	slots   chan struct{}
+	// Callers, when set, admits only calls from verified Flagger pods (D39).
+	Callers *CallerVerifier
+	// Lock, when set, confirms the revision lock before an enforce-mode
+	// confirm-rollout answers 200 (D37).
+	Lock  *LockProber
+	slots chan struct{}
 }
 
 // NewHandler returns a handler that serves at most maxInFlight calls at once;
@@ -131,6 +136,18 @@ func (h *Handler) endpoint(stage Stage) http.Handler {
 		default:
 			http.Error(w, "busy; retry on the next interval", http.StatusServiceUnavailable)
 			return
+		}
+		if h.Callers != nil {
+			vctx, vcancel := context.WithTimeout(req.Context(), requestTimeout)
+			pod, err := h.Callers.Verify(vctx, req.RemoteAddr)
+			vcancel()
+			if err != nil {
+				h.Log.Info("Gate call refused: caller not verified", "hook", string(stage), "remote", req.RemoteAddr,
+					"reason", err.Error())
+				http.Error(w, "forbidden: "+err.Error(), http.StatusForbidden)
+				return
+			}
+			h.Log.V(1).Info("Gate caller verified", "pod", pod)
 		}
 		var pl Payload
 		dec := json.NewDecoder(io.LimitReader(req.Body, maxBody))
@@ -201,6 +218,23 @@ func (h *Handler) Answer(ctx context.Context, stage Stage, pl Payload) Response 
 		return noAbort(0, text)
 	}
 	if v.Allowed {
+		if h.Lock != nil && stage == StageRollout && v.Mode == string(capacityv1alpha1.ModeEnforce) {
+			if err := h.Lock.Confirm(ctx, rr.Namespace, rr.Spec.Target.Name); err != nil {
+				return Response{http.StatusServiceUnavailable, "held: approved, but " + err.Error() + "; retry on the next interval"}
+			}
+			// The lock now refuses template changes. One may have landed
+			// between the ledger write and the lock taking effect: re-read
+			// the target, so 200 is only ever given for the revision that is
+			// locked in place.
+			var target appsv1.Deployment
+			if err := h.Reader.Get(ctx, client.ObjectKey{Namespace: rr.Namespace, Name: rr.Spec.Target.Name}, &target); err != nil {
+				return Response{http.StatusServiceUnavailable, "held: cannot re-read the target: " + err.Error()}
+			}
+			if live := reservation.RevisionOf(&target); live != rr.Spec.ExpectedIdentity {
+				return Response{http.StatusConflict, fmt.Sprintf("held: the target changed to revision %s while the lock "+
+					"was being established; %s will be superseded", live, rr.Name)}
+			}
+		}
 		return Response{http.StatusOK, "approved: " + text}
 	}
 	return Response{http.StatusForbidden, "held: " + text}

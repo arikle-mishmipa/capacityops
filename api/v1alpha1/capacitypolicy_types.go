@@ -5,6 +5,8 @@ Copyright 2026 arikle-mishmipa.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -155,6 +157,87 @@ type CapacityPolicySpec struct {
 	// +kubebuilder:default="10m"
 	// +optional
 	ApprovalTTL *metav1.Duration `json:"approvalTTL,omitempty"`
+
+	// BreakGlass lists emergency grants. A grant lifts the revision lock (the
+	// admission policy that refuses template changes and deletion of a target
+	// with an open reservation) for one workload, or for every workload of one
+	// namespace, until it expires. It never removes a reservation. Adding a
+	// grant needs the "create" permission on the virtual resource
+	// "breakglasses" in the grant's namespace, and requestedBy must be the
+	// requesting user; the capacityops-breakglass admission policy checks both.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	BreakGlass []BreakGlassGrant `json:"breakGlass,omitempty"`
+}
+
+// MaxBreakGlassTTL is the longest a break-glass grant may stay valid after
+// CapacityOps first observes it. A grant whose expiresAt lies further ahead
+// is marked Invalid and is not honored.
+const MaxBreakGlassTTL = 24 * time.Hour
+
+// BreakGlassGrant is one emergency exception to the revision lock.
+type BreakGlassGrant struct {
+	// Name identifies the grant.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// Namespace the grant applies to.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// Workload is the Deployment the grant applies to. Empty means every
+	// locked Deployment of the namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Workload string `json:"workload,omitempty"`
+	// Reason is the mandatory justification, kept as audit evidence.
+	// +kubebuilder:validation:MinLength=10
+	// +kubebuilder:validation:MaxLength=1024
+	Reason string `json:"reason"`
+	// RequestedBy is the user who added the grant. Admission requires it to
+	// equal the requesting user.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	RequestedBy string `json:"requestedBy"`
+	// ExpiresAt ends the grant. CapacityOps marks the grant Expired then; at
+	// most MaxBreakGlassTTL (24h) after CapacityOps first observes it.
+	ExpiresAt metav1.Time `json:"expiresAt"`
+}
+
+// BreakGlassState is the observed state of a grant.
+// +kubebuilder:validation:Enum=Active;Expired;Invalid
+type BreakGlassState string
+
+const (
+	// BreakGlassActive: the grant is honored.
+	BreakGlassActive BreakGlassState = "Active"
+	// BreakGlassExpired: expiresAt has passed; the grant is no longer honored.
+	BreakGlassExpired BreakGlassState = "Expired"
+	// BreakGlassInvalid: the grant asks for more than MaxBreakGlassTTL, or
+	// changed after it was observed; it is not honored.
+	BreakGlassInvalid BreakGlassState = "Invalid"
+)
+
+// BreakGlassStatus is CapacityOps' observation of one grant. The revision
+// lock honors a grant unless its status says Expired or Invalid, so a grant
+// works while CapacityOps is down (an expired grant then stays usable until
+// CapacityOps is back: R33).
+type BreakGlassStatus struct {
+	// +kubebuilder:validation:MaxLength=63
+	Name  string          `json:"name"`
+	State BreakGlassState `json:"state"`
+	// FirstObserved is when CapacityOps first saw the grant.
+	FirstObserved metav1.Time `json:"firstObserved"`
+	// Digest identifies the grant's content when first observed.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Digest string `json:"digest,omitempty"`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // MaxLedgerEntries bounds the reservation ledger of one CapacityPolicy. The
@@ -322,6 +405,12 @@ type CapacityPolicyStatus struct {
 	// +kubebuilder:validation:MaxItems=256
 	// +optional
 	Reservations []LedgerReservation `json:"reservations,omitempty"`
+	// BreakGlass is the observed state of each break-glass grant.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	BreakGlass []BreakGlassStatus `json:"breakGlass,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional

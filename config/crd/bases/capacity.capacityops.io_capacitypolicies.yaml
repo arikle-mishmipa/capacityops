@@ -64,6 +64,67 @@ spec:
                   ApprovalTTL is how long an approval (and its reservation) stays valid if
                   the rollout does not start deploying.
                 type: string
+              breakGlass:
+                description: |-
+                  BreakGlass lists emergency grants. A grant lifts the revision lock (the
+                  admission policy that refuses template changes and deletion of a target
+                  with an open reservation) for one workload, or for every workload of one
+                  namespace, until it expires. It never removes a reservation. Adding a
+                  grant needs the "create" permission on the virtual resource
+                  "breakglasses" in the grant's namespace, and requestedBy must be the
+                  requesting user; the capacityops-breakglass admission policy checks both.
+                items:
+                  description: BreakGlassGrant is one emergency exception to the revision
+                    lock.
+                  properties:
+                    expiresAt:
+                      description: |-
+                        ExpiresAt ends the grant. CapacityOps marks the grant Expired then; at
+                        most MaxBreakGlassTTL (24h) after CapacityOps first observes it.
+                      format: date-time
+                      type: string
+                    name:
+                      description: Name identifies the grant.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    namespace:
+                      description: Namespace the grant applies to.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    reason:
+                      description: Reason is the mandatory justification, kept as
+                        audit evidence.
+                      maxLength: 1024
+                      minLength: 10
+                      type: string
+                    requestedBy:
+                      description: |-
+                        RequestedBy is the user who added the grant. Admission requires it to
+                        equal the requesting user.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    workload:
+                      description: |-
+                        Workload is the Deployment the grant applies to. Empty means every
+                        locked Deployment of the namespace.
+                      maxLength: 253
+                      type: string
+                  required:
+                  - expiresAt
+                  - name
+                  - namespace
+                  - reason
+                  - requestedBy
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               hpaProtection:
                 default: {}
                 description: HPAProtection protects production HPA scale-out capacity.
@@ -231,6 +292,49 @@ spec:
           status:
             description: CapacityPolicyStatus defines the observed state of CapacityPolicy.
             properties:
+              breakGlass:
+                description: BreakGlass is the observed state of each break-glass
+                  grant.
+                items:
+                  description: |-
+                    BreakGlassStatus is CapacityOps' observation of one grant. The revision
+                    lock honors a grant unless its status says Expired or Invalid, so a grant
+                    works while CapacityOps is down (an expired grant then stays usable until
+                    CapacityOps is back: R33).
+                  properties:
+                    digest:
+                      description: Digest identifies the grant's content when first
+                        observed.
+                      maxLength: 64
+                      type: string
+                    firstObserved:
+                      description: FirstObserved is when CapacityOps first saw the
+                        grant.
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 256
+                      type: string
+                    name:
+                      maxLength: 63
+                      type: string
+                    state:
+                      description: BreakGlassState is the observed state of a grant.
+                      enum:
+                      - Active
+                      - Expired
+                      - Invalid
+                      type: string
+                  required:
+                  - firstObserved
+                  - name
+                  - state
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

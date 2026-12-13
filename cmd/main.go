@@ -8,11 +8,13 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -55,6 +57,8 @@ func main() {
 	var enableHTTP2 bool
 	var gateAddr string
 	var gateMaxInFlight int
+	var gateVerifyCallers, confirmLock bool
+	var gateCallerNamespace, gateCallerSA, gateCallerSelector string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -78,6 +82,15 @@ func main() {
 			"Serve it through a ClusterIP Service only; never expose it outside the cluster.")
 	flag.IntVar(&gateMaxInFlight, "gate-max-in-flight", 8,
 		"Gate calls served at once; further calls get 503 and Flagger retries on its next interval.")
+	flag.BoolVar(&gateVerifyCallers, "gate-verify-callers", false,
+		"Admit gate calls only from running pods of the Flagger workload named by the --gate-caller-* flags (D39).")
+	flag.StringVar(&gateCallerNamespace, "gate-caller-namespace", "flagger-system", "Namespace of the Flagger pods.")
+	flag.StringVar(&gateCallerSA, "gate-caller-service-account", "flagger", "ServiceAccount the Flagger pods run as.")
+	flag.StringVar(&gateCallerSelector, "gate-caller-selector", "app.kubernetes.io/name=flagger",
+		"Label selector of the Flagger pods.")
+	flag.BoolVar(&confirmLock, "confirm-revision-lock", false,
+		"Answer an enforce-mode confirm-rollout with 200 only after the revision-lock admission policy is confirmed "+
+			"to hold for the target (needs the chart's admission policies, D37).")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	opts := zap.Options{
@@ -202,8 +215,20 @@ func main() {
 	var gate *flagger.Server
 	if gateAddr != "0" {
 		gateLog := ctrl.Log.WithName("flagger-gate")
-		gate = flagger.NewServer(gateAddr,
-			flagger.NewHandler(mgr.GetAPIReader(), mgr.GetClient(), releases, gateLog, gateMaxInFlight).Routes(), gateLog)
+		handler := flagger.NewHandler(mgr.GetAPIReader(), mgr.GetClient(), releases, gateLog, gateMaxInFlight)
+		if gateVerifyCallers {
+			sel, err := labels.Parse(gateCallerSelector)
+			if err != nil || sel.Empty() {
+				setupLog.Error(err, "Invalid or empty --gate-caller-selector", "selector", gateCallerSelector)
+				os.Exit(1)
+			}
+			handler.Callers = &flagger.CallerVerifier{Reader: mgr.GetAPIReader(), Namespace: gateCallerNamespace,
+				ServiceAccount: gateCallerSA, Selector: sel}
+		}
+		if confirmLock {
+			handler.Lock = &flagger.LockProber{Writer: mgr.GetClient(), Attempts: 20, Interval: 100 * time.Millisecond}
+		}
+		gate = flagger.NewServer(gateAddr, handler.Routes(), gateLog)
 		if err := mgr.Add(gate); err != nil {
 			setupLog.Error(err, "Failed to add the Flagger gate")
 			os.Exit(1)

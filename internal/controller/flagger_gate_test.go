@@ -48,11 +48,16 @@ func expectStatus(r flagger.Response, status int, contains string) {
 
 var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 	It("AT19: without the Flagger CRD direct requests work, Flagger requests wait and the gate refuses", func() {
+		// Another container may have just uninstalled the CRD (random container order).
+		waitCanaryCRDGone()
 		f, rr := standard("2")
+		// A new process: its REST mapper has never seen the Canary kind.
+		c := freshClient()
+		f.r = f.reconciler(c)
 		got := f.settle(rr)
 		Expect(got.Status.Phase).To(Equal(capacityv1alpha1.PhaseApproved))
 
-		h := flagger.NewHandler(k8sClient, k8sClient, f.r, GinkgoLogr, 4)
+		h := flagger.NewHandler(c, c, f.r, GinkgoLogr, 4)
 		for _, st := range []flagger.Stage{flagger.StageRollout, flagger.StagePromotion} {
 			r := h.Answer(ctx, st, flagger.Payload{Name: "app", Namespace: f.ns})
 			expectStatus(r, http.StatusServiceUnavailable, "not installed")
@@ -111,7 +116,7 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			oldPrimary := &corev1.PodList{}
 			Expect(k8sClient.List(ctx, oldPrimary, client.InNamespace(f.ns), client.MatchingLabels{"app": "app-primary"})).To(Succeed())
 			f.setCanary(flagger.PhasePromoting, f.clk.Now().Add(2*time.Second))
-			f.promote("app")
+			f.promote()
 			f.runPods(primary, 2)
 			f.settle(rr)
 			Expect(entryOf(rr).Outstanding.Cpu().IsZero()).To(BeTrue(), "promoted pods must stop counting twice")
@@ -146,7 +151,7 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			oldPrimary := &corev1.PodList{}
 			Expect(k8sClient.List(ctx, oldPrimary, client.InNamespace(f.ns), client.MatchingLabels{"app": "app-primary"})).To(Succeed())
 			f.setCanary(flagger.PhasePromoting, f.clk.Now().Add(2*time.Second))
-			f.promote("app")
+			f.promote()
 			f.runPods(primary, 2)
 			rr = f.settle(rr)
 			Expect(conditionTrue(rr.Status.Conditions, capacityv1alpha1.ConditionPromoted)).To(BeTrue())

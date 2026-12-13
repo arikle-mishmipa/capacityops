@@ -5,6 +5,7 @@ Copyright 2026 arikle-mishmipa.
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -14,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -36,12 +38,36 @@ var canaryCRDPath = filepath.Join("..", "integrations", "flagger", "testdata", "
 // installCanaryCRD installs the Canary CRD for the rest of the ordered
 // container; clients created afterwards (freshClient) know it.
 func installCanaryCRD() {
+	// A previous container may still be deleting it.
+	Eventually(func() bool {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("apiextensions.k8s.io/v1")
+		u.SetKind("CustomResourceDefinition")
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: "canaries.flagger.app"}, u)
+		return apierrors.IsNotFound(err) || (err == nil && u.GetDeletionTimestamp() == nil)
+	}).WithTimeout(60 * time.Second).Should(BeTrue())
 	crds, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{canaryCRDPath}, ErrorIfPathMissing: true})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(crds).To(HaveLen(1))
 	DeferCleanup(func() {
 		Expect(envtest.UninstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{canaryCRDPath}})).To(Succeed())
 	})
+}
+
+// waitCanaryCRDGone waits until the Canary CRD is fully removed and the
+// discovery cache no longer serves it.
+func waitCanaryCRDGone() {
+	GinkgoHelper()
+	Eventually(func() bool {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("apiextensions.k8s.io/v1")
+		u.SetKind("CustomResourceDefinition")
+		return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: "canaries.flagger.app"}, u))
+	}).WithTimeout(60 * time.Second).Should(BeTrue())
+	Eventually(func() bool {
+		_, err := flagger.GetCanary(ctx, freshClient(), "default", "probe")
+		return errors.Is(err, flagger.ErrNotInstalled)
+	}).WithTimeout(60 * time.Second).Should(BeTrue())
 }
 
 // freshClient models a separate operator process (own REST mapper and connection).
@@ -85,10 +111,22 @@ func (f *flaggerFixture) canary() {
 		"provider":  "kubernetes",
 		"targetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": target},
 		"service":   map[string]any{"port": int64(9898)},
-		"analysis":  map[string]any{"interval": "10s", "threshold": int64(2), "iterations": int64(2)},
+		"analysis": map[string]any{"interval": "10s", "threshold": int64(2), "iterations": int64(2),
+			"webhooks": gateHooks()},
 	}
 	Expect(f.c.Create(ctx, u)).To(Succeed())
 	f.setCanary(flagger.PhaseSucceeded, f.clk.Now().Add(-time.Hour))
+}
+
+// gateHooks are the CapacityOps gate webhooks as a Canary declares them
+// (the chart's require-gate policy checks them in enforce namespaces).
+func gateHooks() []any {
+	const gate = "http://capacityops-gate.capacityops-system/gate/"
+	return []any{
+		map[string]any{"name": "capacity-gate", "type": "confirm-rollout", "url": gate + "confirm-rollout"},
+		map[string]any{"name": "capacity-promotion", "type": "confirm-promotion", "url": gate + "confirm-promotion"},
+		map[string]any{"name": "capacity-abort", "type": "rollback", "url": gate + "rollback"},
+	}
 }
 
 // setCanary writes the Canary status as Flagger would.
@@ -141,9 +179,11 @@ func (f *flaggerFixture) setTemplate(name string, mutate func(*corev1.PodTemplat
 	}).Should(Succeed())
 }
 
-// promote copies Green's template to the primary as Flagger does, with a
-// fresh flagger-id annotation (a new primary ReplicaSet every time).
-func (f *flaggerFixture) promote(app string) {
+// promote copies Green's template (Deployment "app") to the primary as
+// Flagger does, with a fresh flagger-id annotation (a new primary ReplicaSet
+// every time).
+func (f *flaggerFixture) promote() {
+	const app = "app"
 	var green appsv1.Deployment
 	Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: app}, &green)).To(Succeed())
 	f.setTemplate(app+"-primary", func(t *corev1.PodTemplateSpec) {

@@ -112,13 +112,7 @@ func (d *decision) decide() (reservation.Mutation, error) {
 		pinned = rr.Status.Identity.Revision
 	}
 	if pinned != "" && pinned != snap.Revision {
-		if to, code, msg, ok := d.promotedThenReplaced(snap.Revision); ok {
-			d.p.event(evNormal, code, "%s", msg)
-			return d.finish(to, code, msg)
-		}
-		d.p.event(evNormal, capacityv1alpha1.ReasonSuperseded, "target now runs revision %s", snap.Revision)
-		return d.finish(capacityv1alpha1.PhaseSuperseded, capacityv1alpha1.ReasonSuperseded,
-			fmt.Sprintf("the target's revision changed from %s to %s", pinned, snap.Revision))
+		return d.revisionChanged(pinned, snap.Revision)
 	}
 
 	if d.isFlagger() {
@@ -155,6 +149,26 @@ func (d *decision) decide() (reservation.Mutation, error) {
 		return d.heldElsewhere()
 	}
 	return d.waiting(gov)
+}
+
+// revisionChanged ends a request whose target no longer runs its revision.
+func (d *decision) revisionChanged(pinned, live string) (reservation.Mutation, error) {
+	if to, code, msg, ok := d.promotedThenReplaced(live); ok {
+		d.p.event(evNormal, code, "%s", msg)
+		return d.finish(to, code, msg)
+	}
+	msg := fmt.Sprintf("the target's revision changed from %s to %s", pinned, live)
+	if d.own != nil && d.own.Entry.State != capacityv1alpha1.ReservationReleasing {
+		// The revision lock refuses this change unless a break-glass grant
+		// covers the target (D37, D40): report which one.
+		if g := activeGrant(d.binding.Policies, d.rr.Namespace, d.rr.Spec.Target.Name); g != nil {
+			msg += fmt.Sprintf(" under break-glass grant %s (requested by %s: %q); the reservation stays counted until its pods are gone",
+				g.Name, g.RequestedBy, g.Reason)
+			d.p.event(evWarning, "BreakGlassUsed", "%s", msg)
+		}
+	}
+	d.p.event(evNormal, capacityv1alpha1.ReasonSuperseded, "target now runs revision %s", live)
+	return d.finish(capacityv1alpha1.PhaseSuperseded, capacityv1alpha1.ReasonSuperseded, truncate(msg, 1024))
 }
 
 // terminal releases the reservation of a finished request once that is safe.
@@ -520,15 +534,33 @@ func (d *decision) ledgerFull() (*plan, error) {
 }
 
 // audit reports without reserving (D10): the request is never blocked, and
-// the ledger is never written.
+// the ledger is never written. It still follows the rollout to its end (D38):
+// without a ledger entry the outcome is read from the Canary (Flagger
+// requests) or from the workloads (direct requests).
 func (d *decision) audit() (reservation.Mutation, error) {
 	msg := "audit mode: not enforced, no reservation; decision: " + d.v.msg
 	if !d.v.ok && d.rr.Status.Decision != d.v.decision {
 		d.p.event(evWarning, "CapacityViolation", "audit mode, not enforced: %s", d.v.msg)
 	}
+	if to, code, end, ok := d.auditEnd(); ok {
+		d.p.event(evNormal, code, "%s", end)
+		return d.finish(to, code, end)
+	}
 	to := capacityv1alpha1.PhaseApproved
-	if d.rr.Status.Phase == capacityv1alpha1.PhaseDeploying {
+	started := d.rr.Status.Phase == capacityv1alpha1.PhaseDeploying ||
+		(d.isFlagger() && d.canaryStarted()) || (!d.isFlagger() && reservation.RolloutStarted(d.snap.Obs))
+	if started {
 		to = capacityv1alpha1.PhaseDeploying
+	}
+	if d.isFlagger() && d.canary != nil && (d.canary.Phase == flagger.PhasePromoting || d.canary.Phase == flagger.PhaseFinalising) {
+		d.cond(capacityv1alpha1.ConditionPromoted, true, capacityv1alpha1.ReasonPromotionObserved,
+			"Flagger is promoting this revision to "+d.canary.PrimaryName())
+	}
+	if started {
+		d.p.requeue = minDuration(d.p.requeue, resyncDeploying)
+	}
+	if d.finishing() {
+		d.p.requeue = minDuration(d.p.requeue, resyncFinishing)
 	}
 	if err := d.phase(to, capacityv1alpha1.ReasonAuditMode, msg); err != nil {
 		return reservation.Mutation{}, err
@@ -540,6 +572,33 @@ func (d *decision) audit() (reservation.Mutation, error) {
 	d.cond(capacityv1alpha1.ConditionApproved, true, capacityv1alpha1.ReasonAuditMode, "audit mode never blocks a release")
 	d.cond(capacityv1alpha1.ConditionReserved, false, capacityv1alpha1.ReasonAuditMode, "audit mode makes no reservations")
 	return reservation.Mutation{}, nil
+}
+
+// auditEnd maps the end of an audit-mode rollout to a terminal phase. A
+// Canary end counts only if it is newer than the request (D31).
+func (d *decision) auditEnd() (to capacityv1alpha1.ReleasePhase, code, msg string, ok bool) {
+	if d.isFlagger() {
+		if d.canary == nil {
+			return "", "", "", false
+		}
+		succeeded, ended := d.canary.EndedAfter(d.rr.CreationTimestamp.Time)
+		switch {
+		case !ended:
+			return "", "", "", false
+		case !succeeded:
+			return capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonCanaryFailed,
+				"audit mode: Flagger ended the rollout as " + d.canary.Phase, true
+		case reservation.RolloutFinished(capacityv1alpha1.StrategyBlueGreen, d.snap.Obs):
+			return capacityv1alpha1.PhaseCompleted, capacityv1alpha1.ReasonCanarySucceeded,
+				"audit mode: Flagger promoted the revision and Green is scaled to zero", true
+		}
+		return "", "", "", false
+	}
+	if d.rr.Status.Phase == capacityv1alpha1.PhaseDeploying && reservation.RolloutFinished(strategyOf(d.rr), d.snap.Obs) {
+		return capacityv1alpha1.PhaseCompleted, capacityv1alpha1.ReasonRolloutQuiescent,
+			"audit mode: the release's workloads are at rest (direct request: success and rollback are not distinguished)", true
+	}
+	return "", "", "", false
 }
 
 // entry builds the ledger entry for the current evaluation.
@@ -649,4 +708,25 @@ func strategyOf(rr *capacityv1alpha1.ReleaseRequest) capacityv1alpha1.ReleaseStr
 		return capacityv1alpha1.StrategyBlueGreen
 	}
 	return rr.Spec.Strategy
+}
+
+// activeGrant returns a break-glass grant that covers ns/workload and is not
+// marked Expired or Invalid, in any policy (the revision lock's rule).
+func activeGrant(policies []capacityv1alpha1.CapacityPolicy, ns, workload string) *capacityv1alpha1.BreakGlassGrant {
+	for i := range policies {
+		p := &policies[i]
+		for j := range p.Spec.BreakGlass {
+			g := &p.Spec.BreakGlass[j]
+			if g.Namespace != ns || (g.Workload != "" && g.Workload != workload) {
+				continue
+			}
+			ended := slices.ContainsFunc(p.Status.BreakGlass, func(s capacityv1alpha1.BreakGlassStatus) bool {
+				return s.Name == g.Name && s.State != capacityv1alpha1.BreakGlassActive
+			})
+			if !ended {
+				return g
+			}
+		}
+	}
+	return nil
 }

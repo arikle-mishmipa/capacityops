@@ -85,13 +85,14 @@ func (r *CapacityPolicyReconciler) sweep(ctx context.Context, name string) (time
 		}
 		return resyncReleasing, nil
 	}
-	if err := r.updateStatus(ctx, cur); err != nil {
+	grantsDue, err := r.updateStatus(ctx, cur)
+	if err != nil {
 		return 0, err
 	}
 	if len(cur.Status.Reservations) > 0 {
-		return resyncLedger, nil
+		return minDuration(resyncLedger, grantsDue), nil
 	}
-	return 0, nil
+	return grantsDue, nil
 }
 
 type sweepNote struct{ kind, reason, msg string }
@@ -166,15 +167,17 @@ func (r *CapacityPolicyReconciler) orphaned(ctx context.Context, e *capacityv1al
 	return rr.UID != e.Request.UID, nil
 }
 
-// updateStatus refreshes the selected-namespace counts and conditions (CAS).
-func (r *CapacityPolicyReconciler) updateStatus(ctx context.Context, p *capacityv1alpha1.CapacityPolicy) error {
+// updateStatus refreshes the selected-namespace counts, the break-glass
+// grant states and the conditions (CAS). It returns when the next grant
+// expires (0: none).
+func (r *CapacityPolicyReconciler) updateStatus(ctx context.Context, p *capacityv1alpha1.CapacityPolicy) (time.Duration, error) {
 	var nss corev1.NamespaceList
 	if err := r.APIReader.List(ctx, &nss); err != nil {
-		return err
+		return 0, err
 	}
 	var all capacityv1alpha1.CapacityPolicyList
 	if err := r.APIReader.List(ctx, &all); err != nil {
-		return err
+		return 0, err
 	}
 	st := p.Status.DeepCopy()
 	st.MatchedNamespaces, st.ConflictingNamespaces = 0, nil
@@ -222,18 +225,25 @@ func (r *CapacityPolicyReconciler) updateStatus(ctx context.Context, p *capacity
 	meta.SetStatusCondition(&st.Conditions, ledger)
 	st.ObservedGeneration = p.Generation
 	st.ReservationCount = int32(len(st.Reservations))
+	var notes []sweepNote
+	var due time.Duration
+	st.BreakGlass, due, notes = breakGlassStatus(p.Spec.BreakGlass, p.Status.BreakGlass, r.Clock.Now())
 	if equality.Semantic.DeepEqual(*st, p.Status) {
-		return nil
+		return due, nil
 	}
 	cp := p.DeepCopy()
 	cp.Status = *st
 	if err := r.Status().Update(ctx, cp); err != nil {
 		if apierrors.IsConflict(err) {
-			return fmt.Errorf("policy status: %w", reservation.ErrConflict)
+			return 0, fmt.Errorf("policy status: %w", reservation.ErrConflict)
 		}
-		return err
+		return 0, err
 	}
-	return nil
+	for _, n := range notes {
+		logf.FromContext(ctx).Info("Break-glass grant", "policy", p.Name, "reason", n.reason, "detail", n.msg)
+		r.event(cp, n.kind, n.reason, "%s", n.msg)
+	}
+	return due, nil
 }
 
 func (r *CapacityPolicyReconciler) event(p *capacityv1alpha1.CapacityPolicy, kind, reason, format string, args ...any) {
