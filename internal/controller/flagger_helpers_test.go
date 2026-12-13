@@ -131,13 +131,25 @@ func gateHooks() []any {
 
 // setCanary writes the Canary status as Flagger would.
 func (f *flaggerFixture) setCanary(phase string, at time.Time) {
+	f.setCanarySpecs(phase, at, "", "")
+}
+
+// setCanarySpecs also sets Flagger's last applied and last promoted spec hashes.
+func (f *flaggerFixture) setCanarySpecs(phase string, at time.Time, applied, promoted string) {
 	Eventually(func() error {
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(flagger.CanaryGVK)
 		if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: canaryName}, u); err != nil {
 			return err
 		}
-		u.Object["status"] = map[string]any{"phase": phase, "lastTransitionTime": at.UTC().Format(time.RFC3339)}
+		st := map[string]any{"phase": phase, "lastTransitionTime": at.UTC().Format(time.RFC3339)}
+		if applied != "" {
+			st["lastAppliedSpec"] = applied
+		}
+		if promoted != "" {
+			st["lastPromotedSpec"] = promoted
+		}
+		u.Object["status"] = st
 		return f.c.Status().Update(ctx, u)
 	}).Should(Succeed())
 }

@@ -84,6 +84,11 @@ const (
 // exists but does not describe this canary's live revision.
 var ErrNameTaken = errors.New("ReleaseRequest name is taken by a request that does not match the canary")
 
+// ErrAlreadyPromoted means the call asks to roll out the revision Flagger
+// promoted last, with nothing started since: a replayed or stale call. No new
+// request or reservation is created for it.
+var ErrAlreadyPromoted = errors.New("this revision is already promoted and Flagger has started nothing since; nothing to roll out")
+
 // Handler serves the gate endpoints. Every answer is computed from fresh
 // reads; nothing is held open while waiting for capacity (the caller retries).
 type Handler struct {
@@ -200,8 +205,11 @@ func (h *Handler) Answer(ctx context.Context, stage Stage, pl Payload) Response 
 	rr, err := h.EnsureRelease(ctx, canary, pl.Checksum)
 	if err != nil {
 		status := http.StatusServiceUnavailable
-		if errors.Is(err, ErrNameTaken) || apierrors.IsNotFound(err) {
+		switch {
+		case errors.Is(err, ErrNameTaken) || apierrors.IsNotFound(err):
 			status = http.StatusForbidden
+		case errors.Is(err, ErrAlreadyPromoted):
+			status = http.StatusConflict
 		}
 		return noAbort(status, err.Error())
 	}
@@ -287,9 +295,54 @@ func (h *Handler) EnsureRelease(ctx context.Context, canary *Canary, checksum st
 		if !retryable(&rr) {
 			return &rr, nil
 		}
+		promoted, err := h.latestPromotion(ctx, canary, &rr)
+		if err != nil {
+			return nil, err
+		}
+		if promoted {
+			return nil, fmt.Errorf("%s: %w", rr.Name, ErrAlreadyPromoted)
+		}
 	}
 	return nil, fmt.Errorf("revision %s of canary %s ended %d times; delete old ReleaseRequests to retry",
 		revision, canary.Name, maxAttempts)
+}
+
+// latestPromotion reports whether rr (Completed: promoted) is the canary's
+// most recent promotion and Flagger has started nothing since. Flagger calls
+// confirm-rollout only for a target that differs from its last applied spec,
+// so such a call is a replay: re-attempting would reserve capacity and lock
+// the target for a rollout that will never start. A revert to an earlier
+// revision (another promotion since) and a revert after a failed rollout
+// (Flagger applied something else since) still get a new attempt.
+func (h *Handler) latestPromotion(ctx context.Context, canary *Canary, rr *capacityv1alpha1.ReleaseRequest) (bool, error) {
+	if rr.Status.Phase != capacityv1alpha1.PhaseCompleted || rr.Status.ReasonCode != capacityv1alpha1.ReasonCanarySucceeded ||
+		canary.LastAppliedSpec == "" || canary.LastAppliedSpec != canary.LastPromotedSpec {
+		return false, nil
+	}
+	var list capacityv1alpha1.ReleaseRequestList
+	if err := h.Reader.List(ctx, &list, client.InNamespace(canary.Namespace),
+		client.MatchingLabels{sourceLabel: "flagger"}); err != nil {
+		return false, fmt.Errorf("list ReleaseRequests: %w", err)
+	}
+	for i := range list.Items {
+		o := &list.Items[i]
+		if o.UID == rr.UID || o.Spec.Flagger == nil || o.Spec.Flagger.CanaryName != canary.Name ||
+			o.Status.Phase != capacityv1alpha1.PhaseCompleted || o.Status.ReasonCode != capacityv1alpha1.ReasonCanarySucceeded {
+			continue
+		}
+		if later(o, rr) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// later orders requests by creation, then by name (attempt suffixes sort after).
+func later(a, b *capacityv1alpha1.ReleaseRequest) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	return a.Name > b.Name
 }
 
 // retryable reports a request that ended without leaving this revision deployed.

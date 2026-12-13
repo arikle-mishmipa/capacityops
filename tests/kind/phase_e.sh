@@ -107,7 +107,8 @@ security() {
   release $ns $app_name v2
   done_release $ns $app_name
   check E14.1 "E14: Flagger's webhook calls succeed; v2 promoted" primary_is $ns $app_name v2
-  check E14.2 "E14: the gate verified Flagger as the caller" bash -c "grep -q 'Gate caller verified' <(k -n $OPERATOR_NS logs -l app.kubernetes.io/name=capacityops --tail=-1)"
+  operator_logs > "$EVIDENCE/e14-operator.log" 2>&1 || true
+  check E14.2 "E14: the gate verified Flagger as the caller" grep -q 'Gate caller verified' "$EVIDENCE/e14-operator.log"
   wait_for 120 reservations_are e2e-enforce 0
 
   # E15: is NetworkPolicy enforced by this CNI at all? Prove it with traffic.

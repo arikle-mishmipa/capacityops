@@ -654,6 +654,44 @@ var _ = Describe("Revision lock, status integrity and break-glass (Phase E)", Or
 		Expect(f.ledger()).To(BeEmpty())
 		expectUnlocked(f.ns, "app")
 	})
+
+	It("E16: a replayed confirm-rollout for the promoted revision reserves nothing; a revert after a failure still can", func() {
+		f, green, primary := flaggerApp("2", nil)
+		asOperator(f)
+		rr, greenPods := startRollout(f, green)
+		oldPrimary := &corev1.PodList{}
+		Expect(k8sClient.List(ctx, oldPrimary, client.InNamespace(f.ns), client.MatchingLabels{"app": "app-primary"})).To(Succeed())
+		f.setCanary(flagger.PhasePromoting, f.clk.Now().Add(2*time.Second))
+		f.promote()
+		f.runPods(primary, 2)
+		f.settle(rr)
+		olds := make([]*corev1.Pod, 0, len(oldPrimary.Items))
+		for i := range oldPrimary.Items {
+			olds = append(olds, &oldPrimary.Items[i])
+		}
+		f.deletePods(olds, "compute")
+		f.deletePods(greenPods, "compute")
+		f.settleDeployment(green, 0)
+		f.settleDeployment(primary, 2)
+		f.setCanarySpecs(flagger.PhaseSucceeded, f.clk.Now().Add(3*time.Second), "h-v2", "h-v2")
+		rr = f.settle(rr)
+		Expect(rr.Status.Phase).To(Equal(capacityv1alpha1.PhaseCompleted))
+		Expect(f.ledger()).To(BeEmpty())
+
+		By("a replay of the confirm-rollout call, from a verified caller, for the revision Flagger just promoted")
+		for range 2 {
+			expectStatus(f.call(f.h, flagger.StageRollout), http.StatusConflict, "already promoted")
+		}
+		Expect(f.requests()).To(HaveLen(1))
+		Expect(f.ledger()).To(BeEmpty())
+		expectUnlocked(f.ns, "app")
+
+		By("after a later revision failed, rolling back to this revision is a new rollout and gets a new attempt")
+		f.setCanarySpecs(flagger.PhaseFailed, f.clk.Now().Add(5*time.Second), "h-v3", "h-v2")
+		expectStatus(f.call(f.h, flagger.StageRollout), http.StatusOK, "approved")
+		Expect(f.requests()).To(HaveLen(2))
+		Expect(f.ledger()).To(HaveLen(1))
+	})
 })
 
 var _ = Describe("Gate without the revision-lock policy (Phase E)", Ordered, func() {

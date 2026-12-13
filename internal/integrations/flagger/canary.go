@@ -58,6 +58,11 @@ type Canary struct {
 	// LastTransitionTime is status.lastTransitionTime. Flagger rewrites it on
 	// every status write, not only on phase changes.
 	LastTransitionTime time.Time
+	// LastAppliedSpec and LastPromotedSpec are Flagger's hashes of the target
+	// spec it last started and last promoted (status.lastAppliedSpec and
+	// status.lastPromotedSpec). Equal values mean Flagger has started nothing
+	// since its last promotion.
+	LastAppliedSpec, LastPromotedSpec string
 }
 
 // PrimaryName is the production Deployment Flagger maintains for the target.
@@ -109,6 +114,8 @@ func GetCanary(ctx context.Context, r client.Reader, ns, name string) (*Canary, 
 	c.TargetKind, _, _ = unstructured.NestedString(u.Object, "spec", "targetRef", "kind")
 	c.TargetName, _, _ = unstructured.NestedString(u.Object, "spec", "targetRef", "name")
 	c.Phase, _, _ = unstructured.NestedString(u.Object, "status", "phase")
+	c.LastAppliedSpec, _, _ = unstructured.NestedString(u.Object, "status", "lastAppliedSpec")
+	c.LastPromotedSpec, _, _ = unstructured.NestedString(u.Object, "status", "lastPromotedSpec")
 	if s, ok, _ := unstructured.NestedString(u.Object, "status", "lastTransitionTime"); ok && s != "" {
 		var t metav1.Time
 		if err := t.UnmarshalQueryParameter(s); err == nil {
