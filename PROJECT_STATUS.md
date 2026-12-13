@@ -1,6 +1,6 @@
 # CapacityOps project status
 
-Last updated: 2026-12-13 · Current phase: **Phase D complete on branch `feature/phase-d` (pushed, not merged); Phase E awaits approval**
+Last updated: 2026-12-13 · Current phase: **Phase D closed ([closure report](docs/phase-d-closure.md)); Phase E approved and in progress on `feature/phase-e`**
 
 CapacityOps protects **Flagger-managed Blue/Green releases** in enforce mode. A release that does not fit, or that would share persistent storage unsafely, is held before Green is scaled up, and a promotion that no longer fits is held. This was verified on Kind with real Flagger. It does **not** protect anything outside that path: it has no admission enforcement yet, its reservations are logical and hold no Kubernetes quota, and a mid-rollout revision that does not fit cannot be stopped (D36). See the Phase D limitations.
 
@@ -121,6 +121,11 @@ The job builds the operator image, creates a dedicated one-node cluster `capacit
 | 2 (49121678935) | `3875d1a` | 33/37 PASS | K06 (mid-rollout revision) failed: Flagger never called the rollback hook (D36); waits evaluated once |
 | 3 (49124786217) | `5b358d5` | **43/43 PASS**, 14.5 min (scenarios 679 s) | K06 split into K06a/K06b; showed v4 reported `Superseded` after its promotion (AT12b) |
 | 4 (49127855968) | `87e1c91` | **44/44 PASS**, 15 min (scenarios 677 s) | final code: AT12b fix, check K05.6 added |
+| 5 (49129638036) | `491ac82` | **44/44 PASS** | docs commit; same code |
+| 6 (49133355275) | `484d716` | gate **44/44 PASS**; HPA experiment 7/9 | closure: HPA experiment miscalibrated (baseline not starved; raised quota below the demand CapacityOps required). Operator unchanged |
+| 7 (49137342338) | `d512ee1` | gate **44/44 PASS**; HPA experiment **9/9 PASS** | closure: recalibrated HPA experiment ([closure report §4](docs/phase-d-closure.md#4-production-hpa-experiment-flagger-alone-versus-flagger-with-capacityops)) |
+
+The 44 checks are **assertions within 9 scenarios** (K01–K08), plus 9 assertions in the HPA experiment; they are not 44 scenarios. Scenario-level results, the D1–D36 traceability, the ledger benchmark (1/10/50/100/256 entries) and Flagger's recovery after `ProgressDeadlineExceeded` are in the [Phase D closure report](docs/phase-d-closure.md).
 
 Checks of the final run:
 
@@ -183,7 +188,7 @@ Checks of the final run:
 | 4 | Pod count exhausted | AT4 | PASS (controller) |
 | 5 | No ResourceQuota | AT5; Kind storage namespaces have no quota (K07, K08) | PASS (controller, Kind) |
 | 6 | Multiple ResourceQuotas | C18 | PASS (controller) |
-| 7 | Green fits, HPA headroom does not | AT7/AT8 | PASS (controller); Kind has no metrics-server, NOT RUN on Kind |
+| 7 | Green fits, HPA headroom does not | AT7/AT8; Kind HPA experiment (closure §4) | PASS (controller); **PASS (Kind, real HPA and load, run 49137342338)** |
 | 8 | Green fits, promotion does not | AT7/AT8; E14b; Kind K04 (promotion held, then resumed) | **PASS (controller, Kind)** |
 | 9 | Concurrent requests | C01, C02, T25; AT10 (12 concurrent gate calls) | PASS (controller) |
 | 10 | Duplicate webhook requests | AT10; Kind K01.6 (one request despite repeated gate calls) | **PASS (controller, Kind)** |
@@ -205,7 +210,7 @@ Checks of the final run:
 | T02 | Kind K02; AT2 | **PASS (Kind, controller)** |
 | T03 | C17 | PASS (controller) |
 | T04 | Kind K02.3–K02.5: Green at 0 replicas, no Green pod, no `FailedCreate` while held | **PASS (Kind)** |
-| T05, T06 | AT7/AT8, C13 | PASS (controller); NOT RUN on Kind (no metrics-server) |
+| T05, T06 | AT7/AT8, C13; Kind HPA experiment: Flagger alone starved production (3 of 5, 16 quota refusals, release failed); with CapacityOps production reached 5, 0 refusals | PASS (controller); **PASS (Kind)** |
 | T07 | C01, C02, C21 | PASS (controller) |
 | T08 | C13, C14; Kind K04 (quota cut after approval holds the promotion) | PASS (controller, Kind) |
 | T09 | C06; crash-recovery spec | PASS (controller) |
