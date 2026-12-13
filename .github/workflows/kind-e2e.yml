@@ -6,7 +6,14 @@ name: Kind e2e
 on:
   push:
     branches: [feature/phase-d]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Which Kind suites to run
+        type: choice
+        options: [all, gate, hpa]
+        default: all
 
 permissions: {}
 
@@ -17,6 +24,7 @@ concurrency:
 jobs:
   flagger:
     name: Flagger gate scenarios
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'gate' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -71,6 +79,73 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-e2e-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
+
+  hpa:
+    name: Production HPA, Flagger alone vs with CapacityOps
+    # Runs after the gate job, never at the same time (one Kind job at a time).
+    needs: flagger
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'hpa') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      KIND_VERSION: v0.30.0
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+      KIND_CLUSTER: capacityops-test-e2e
+      IMG: capacityops:e2e
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind" && sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+
+      - name: Build the operator image
+        run: |
+          docker build -t "$IMG" .
+          make kustomize
+
+      - name: Create the dedicated Kind cluster
+        run: |
+          source lab/kind/versions.env
+          mkdir -p tests/kind/out
+          kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" \
+            --kubeconfig tests/kind/out/kubeconfig --wait 180s
+          kind load docker-image "$IMG" --name "$KIND_CLUSTER"
+
+      - name: Install Flagger and CapacityOps
+        run: tests/kind/run.sh setup
+
+      - name: Run the HPA experiment
+        run: tests/kind/hpa.sh
+
+      - name: Collect evidence
+        if: always()
+        run: tests/kind/run.sh collect || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-hpa-evidence
           path: tests/kind/out/evidence
           retention-days: 14
           if-no-files-found: warn
