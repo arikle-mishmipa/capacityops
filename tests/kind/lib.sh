@@ -71,6 +71,14 @@ green_pods() { k -n "$1" get pods -l "app=$2" --no-headers 2>/dev/null | grep -v
 primary_rev() { k -n "$1" get deploy "$2-primary" -o jsonpath='{.spec.template.spec.containers[0].env[0].value}'; }
 # reservationCount is omitted from status when it is zero.
 policy_reservations() { local n; n="$(k get capacitypolicy "$1" -o jsonpath='{.status.reservationCount}')"; echo "${n:-0}"; }
+# Predicates for wait_for and check: each re-reads the cluster on every call.
+reservations_are() { [ "$(policy_reservations "$1")" = "$2" ]; }
+primary_is() { [ "$(primary_rev "$1" "$2")" = "$3" ]; }
+replicas_are() { [ "$(replicas_of "$1" "$2")" = "$3" ]; }
+ready_is() { [ "$(k -n "$1" get deploy "$2" -o jsonpath='{.status.readyReplicas}')" = "$3" ]; }
+green_pods_are() { [ "$(green_pods "$1" "$2")" = "$3" ]; }
+rr_decision_is() { [ "$(rr_field "$1" '{.status.decision}')" = "$2" ]; }
+rr_storage_is() { [ "$(rr_field "$1" '{.status.storage.decision}')" = "$2" ]; }
 
 # rr_named <ns>: the newest Flagger ReleaseRequest; rr_field <ns> <jsonpath>: one of its fields.
 rr_named() {
@@ -124,6 +132,9 @@ kind: Deployment
 metadata: {name: $name, namespace: $ns}
 spec:
   replicas: 2
+  # Short deadline: Flagger fails a stuck Green only when the Deployment
+  # reports ProgressDeadlineExceeded (Flagger v1.45.0 deployment_ready.go).
+  progressDeadlineSeconds: 60
   selector: {matchLabels: {app: $name}}
   template:
     metadata: {labels: {app: $name}}
@@ -172,3 +183,4 @@ set_rev() {
   k -n "$1" set env "deploy/$2" "PODINFO_UI_MESSAGE=$3" >/dev/null
   log "release $1/$2 -> $3"
 }
+rr_exists_with_phase() { grep -qx "$2" <<<"$(k -n "$1" get releaserequests -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')"; }

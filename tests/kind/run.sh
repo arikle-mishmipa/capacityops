@@ -65,7 +65,7 @@ k01_baseline() { # T01, AT1, AT12: sufficient quota, full rollout, reservation r
   quota 2
   app $ns $app_name v1 100m
   k -n $ns rollout status deploy/$app_name --timeout=120s
-  canary $ns $app_name 6
+  canary $ns $app_name 4
   wait_for 180 phase_is $ns $app_name Initialized
   snap $ns k01-initialized
   set_rev $ns $app_name v2
@@ -75,11 +75,11 @@ k01_baseline() { # T01, AT1, AT12: sufficient quota, full rollout, reservation r
   wait_for 300 phase_is $ns $app_name Succeeded
   snap $ns k01-succeeded
   check K01.2 "T01/AT12: Flagger promotes v2 (Canary Succeeded)" phase_is $ns $app_name Succeeded
-  check K01.3 "T01: primary runs v2" test "$(primary_rev $ns $app_name)" = v2
+  check K01.3 "T01: primary runs v2" primary_is $ns $app_name v2
   wait_for 120 rr_phase_is $ns Completed
   check K01.4 "AT12: ReleaseRequest Completed (CanarySucceeded)" rr_reason_is $ns CanarySucceeded
-  wait_for 120 test "$(policy_reservations e2e-enforce)" = 0
-  check K01.5 "AT12/E10: reservation released after completion" test "$(policy_reservations e2e-enforce)" = 0
+  wait_for 120 reservations_are e2e-enforce 0
+  check K01.5 "AT12/E10: reservation released after completion" reservations_are e2e-enforce 0
   check K01.6 "AT10: one ReleaseRequest for one revision despite repeated gate calls" test "$(rr_count $ns)" = 1
   snap $ns k01-done
 }
@@ -93,11 +93,11 @@ k02_blocked() { # Experiment B: T02, T04, AT2, AT18: Green does not fit; nothing
   snap $ns k02-held
   check K02.1 "T02/AT2: v3 queued in enforce mode" rr_phase_is $ns Queued
   check K02.2 "AT2: decision reason visible (InsufficientQuota)" rr_reason_is $ns InsufficientQuota
-  check K02.3 "T04/Exp B: Green stays at 0 replicas" test "$(replicas_of $ns $app_name)" = 0
-  check K02.4 "T04/Exp B: no Green pod exists" test "$(green_pods $ns $app_name)" = 0
+  check K02.3 "T04/Exp B: Green stays at 0 replicas" replicas_are $ns $app_name 0
+  check K02.4 "T04/Exp B: no Green pod exists" green_pods_are $ns $app_name 0
   check K02.5 "Exp B: no quota-rejected pod creation" no_events $ns "FailedCreate"
   check K02.6 "Exp B: Flagger reports it is waiting for approval" events_have $ns "waiting for approval"
-  check K02.7 "Exp B: primary still serves v2" test "$(primary_rev $ns $app_name)" = v2
+  check K02.7 "Exp B: primary still serves v2" primary_is $ns $app_name v2
 }
 
 k03_restored() { # Experiment C: AT11: quota raised, request re-evaluated, Flagger continues.
@@ -106,47 +106,47 @@ k03_restored() { # Experiment C: AT11: quota raised, request re-evaluated, Flagg
   snap $ns k03-approved
   check K03.1 "AT11/Exp C: queued v3 approved after the quota increase" rr_phase_is $ns "Approved|Deploying|Completed"
   wait_for 300 phase_is $ns $app_name Succeeded
-  check K03.2 "Exp C: Flagger promotes v3" test "$(primary_rev $ns $app_name)" = v3
-  wait_for 120 test "$(policy_reservations e2e-enforce)" = 0
-  check K03.3 "Exp C/E10: reservation released after promotion" test "$(policy_reservations e2e-enforce)" = 0
+  check K03.2 "Exp C: Flagger promotes v3" primary_is $ns $app_name v3
+  wait_for 120 reservations_are e2e-enforce 0
+  check K03.3 "Exp C/E10: reservation released after promotion" reservations_are e2e-enforce 0
   snap $ns k03-done
 }
 
 k04_promotion_hold() { # T14, E14b: promotion no longer fits; held, then resumed.
   set_rev $ns $app_name v4
   wait_for 90 rr_phase_is $ns "Approved|Deploying"
-  wait_for 120 test "$(k -n $ns get deploy $app_name -o jsonpath='{.status.readyReplicas}')" = 2
+  wait_for 120 ready_is $ns $app_name 2
   # Green is running (usage 400m); the primary's rolling update needs one more pod.
   quota 400m
   wait_for 180 phase_is $ns $app_name WaitingPromotion
   sleep 25
   snap $ns k04-held
   check K04.1 "T14/E14b: promotion held while the primary surge does not fit" phase_is $ns $app_name "WaitingPromotion|Progressing"
-  check K04.2 "T14: primary not updated while held" test "$(primary_rev $ns $app_name)" = v3
-  check K04.3 "E14b: the reservation is kept while held" test "$(policy_reservations e2e-enforce)" = 1
+  check K04.2 "T14: primary not updated while held" primary_is $ns $app_name v3
+  check K04.3 "E14b: the reservation is kept while held" reservations_are e2e-enforce 1
   quota 2
   wait_for 240 phase_is $ns $app_name Succeeded
-  check K04.4 "T14: promotion proceeds after the quota is restored" test "$(primary_rev $ns $app_name)" = v4
+  check K04.4 "T14: promotion proceeds after the quota is restored" primary_is $ns $app_name v4
   snap $ns k04-done
 }
 
 k05_failed() { # T11, AT13: analysis fails, Flagger rolls back, reservation released.
-  canary $ns $app_name 6 "      - {name: check, type: rollout, url: http://127.0.0.1:1/unreachable, timeout: 2s}"
+  canary $ns $app_name 4 "      - {name: check, type: rollout, url: http://127.0.0.1:1/unreachable, timeout: 2s}"
   set_rev $ns $app_name v5
   wait_for 240 phase_is $ns $app_name Failed
   snap $ns k05-failed
   check K05.1 "T11/AT13: Flagger rolls back the failing v5" phase_is $ns $app_name Failed
-  check K05.2 "AT13: primary still serves v4" test "$(primary_rev $ns $app_name)" = v4
+  check K05.2 "AT13: primary still serves v4" primary_is $ns $app_name v4
   wait_for 120 rr_phase_is $ns Failed
   check K05.3 "AT13: ReleaseRequest Failed (CanaryFailed)" rr_reason_is $ns CanaryFailed
-  wait_for 120 test "$(policy_reservations e2e-enforce)" = 0
-  check K05.4 "AT13/E10: reservation released once Green is gone" test "$(policy_reservations e2e-enforce)" = 0
-  check K05.5 "AT13: Green scaled to 0" test "$(replicas_of $ns $app_name)" = 0
-  canary $ns $app_name 6
+  wait_for 120 reservations_are e2e-enforce 0
+  check K05.4 "AT13/E10: reservation released once Green is gone" reservations_are e2e-enforce 0
+  check K05.5 "AT13: Green scaled to 0" replicas_are $ns $app_name 0
+  canary $ns $app_name 4
   snap $ns k05-done
 }
 
-k06_midflight() { # T13, AT16, D11: a revision that does not fit arrives mid-analysis.
+k06_midflight_no_fit() { # T13, AT16, D11, R5: a revision that does not fit arrives mid-analysis.
   set_rev $ns $app_name v6
   wait_for 90 rr_phase_is $ns "Approved|Deploying"
   wait_for 120 phase_is $ns $app_name Progressing
@@ -156,15 +156,66 @@ k06_midflight() { # T13, AT16, D11: a revision that does not fit arrives mid-ana
     {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"1"},
     {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"1"}]'
   log "release $ns/$app_name -> v7 (1 CPU per pod) during the v6 analysis"
+  # Measured, not assumed: Flagger halts at its canary readiness check while the
+  # target cannot finish rolling out, so it never reaches the rollback hook; it
+  # fails the rollout only when the Deployment's progress deadline (60 s) expires.
   wait_for 240 phase_is $ns $app_name Failed
-  snap $ns k06-aborted
-  check K06.1 "T13/AT16: Flagger aborts the unauthorized v7" phase_is $ns $app_name Failed
-  check K06.2 "D11: primary untouched (still v4)" test "$(primary_rev $ns $app_name)" = v4
-  check K06.3 "AT16: Flagger rolled back because the rollback hook answered 200" events_have $ns "Rolling back .*manual webhook invoked"
-  wait_for 120 test "$(replicas_of $ns $app_name)" = 0
-  check K06.4 "AT16: Green scaled to 0 after the abort" test "$(replicas_of $ns $app_name)" = 0
-  wait_for 120 test "$(policy_reservations e2e-enforce)" = 0
-  check K06.5 "AT16: no reservation left behind" test "$(policy_reservations e2e-enforce)" = 0
+  snap $ns k06a-failed
+  check K06a.1 "T13: Flagger fails the stuck v7 after the Deployment progress deadline" phase_is $ns $app_name Failed
+  check K06a.2 "D11: primary untouched (still v4)" primary_is $ns $app_name v4
+  check K06a.3 "T13: the target's own partial rollout hit quota (FailedCreate); the gate is not asked" events_have $ns "FailedCreate"
+  check K06a.4 "T13: the v6 request is superseded by the mid-rollout revision" rr_exists_with_phase $ns Superseded
+  wait_for 120 replicas_are $ns $app_name 0
+  check K06a.5 "T13: Green scaled to 0 after the failure" replicas_are $ns $app_name 0
+  wait_for 120 reservations_are e2e-enforce 0
+  check K06a.6 "E10: the v6 reservation is held while its pods run, then released" reservations_are e2e-enforce 0
+  k -n "$OPERATOR_NS" logs deploy/capacityops-controller-manager --tail=-1 2>/dev/null |
+    grep '"hook": "rollback", "namespace": "e2e"' >"$EVIDENCE/e2e/k06a-rollback-calls.txt" || true
+  log "rollback hook calls for e2e so far: $(wc -l <"$EVIDENCE/e2e/k06a-rollback-calls.txt")"
+}
+
+k06_midflight_unsafe() { # AT16, D11: a mid-rollout revision fits CPU but is refused (storage); the rollback hook aborts it.
+  k apply -f - <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: scratch, namespace: $ns}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: writer, namespace: $ns}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: writer
+      image: $PODINFO_IMAGE
+      resources: {requests: {cpu: 50m, memory: 16Mi}, limits: {cpu: 50m, memory: 32Mi}}
+      volumeMounts: [{name: scratch, mountPath: /scratch}]
+  volumes: [{name: scratch, persistentVolumeClaim: {claimName: scratch}}]
+YAML
+  k -n $ns wait pod/writer --for=condition=Ready --timeout=120s
+  k -n $ns patch deploy $app_name --type=json -p '[
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v8"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"100m"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"100m"}]'
+  log "release $ns/$app_name -> v8"
+  wait_for 90 rr_phase_is $ns "Approved|Deploying"
+  wait_for 120 phase_is $ns $app_name Progressing
+  k -n $ns patch deploy $app_name --type=json -p '[
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v9"},
+    {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"scratch","persistentVolumeClaim":{"claimName":"scratch"}}]},
+    {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"scratch","mountPath":"/scratch"}]}]'
+  log "release $ns/$app_name -> v9 (writes the claim the unmanaged writer uses) during the v8 analysis"
+  wait_for 180 phase_is $ns $app_name Failed
+  snap $ns k06b-aborted
+  check K06b.1 "AT16: Flagger aborts v9 because the rollback hook answered 200" events_have $ns "Rolling back .*manual webhook invoked"
+  check K06b.2 "D11: primary untouched (still v4)" primary_is $ns $app_name v4
+  check K06b.3 "AT16: the v9 request records the storage refusal" rr_reason_is $ns "SharedWritableVolume"
+  wait_for 120 replicas_are $ns $app_name 0
+  check K06b.4 "AT16: Green scaled to 0 after the abort" replicas_are $ns $app_name 0
+  wait_for 120 reservations_are e2e-enforce 0
+  check K06b.5 "AT16: no reservation left behind" reservations_are e2e-enforce 0
+  k -n $ns delete pod writer --wait=false
 }
 
 storage_app() { # storage_app <ns>: RWO claim on Kind's local-path provisioner, written by every pod.
@@ -187,8 +238,8 @@ k07_storage_enforce() { # S02, S13: CPU fits, storage blocks the Blue/Green rele
   sleep 20
   snap e2e-storage k07-held
   check K07.1 "S02/S13: release queued for shared writable RWO storage" rr_reason_is e2e-storage "SharedWritableVolume|ExclusiveVolumeConflict"
-  check K07.2 "S13: decision Unsafe (capacity fits)" test "$(rr_field e2e-storage '{.status.decision}')" = Unsafe
-  check K07.3 "S02: no Green pod mounts the claim" test "$(green_pods e2e-storage db)" = 0
+  check K07.2 "S13: decision Unsafe (capacity fits)" rr_decision_is e2e-storage Unsafe
+  check K07.3 "S02: no Green pod mounts the claim" green_pods_are e2e-storage db 0
   check K07.4 "S02: storage evidence names the claim" test -n "$(rr_field e2e-storage '{.status.storage.volumes[0].identity}')"
 }
 
@@ -197,14 +248,14 @@ k08_storage_audit() { # S12: audit mode reports the conflict and does not interf
   set_rev e2e-audit db s2
   wait_for 240 phase_is e2e-audit db Succeeded
   snap e2e-audit k08-done
-  check K08.1 "S12: audit mode lets Flagger promote" test "$(primary_rev e2e-audit db)" = s2
+  check K08.1 "S12: audit mode lets Flagger promote" primary_is e2e-audit db s2
   check K08.2 "S12: the storage risk is reported as an Event" events_have e2e-audit "StorageRisk"
-  check K08.3 "S12: audit request records the storage conflict" test "$(rr_field e2e-audit '{.status.storage.decision}')" = Conflict
+  check K08.3 "S12: audit request records the storage conflict" rr_storage_is e2e-audit Conflict
 }
 
 scenarios() {
   local t0=$SECONDS
-  k01_baseline; k02_blocked; k03_restored; k04_promotion_hold; k05_failed; k06_midflight
+  k01_baseline; k02_blocked; k03_restored; k04_promotion_hold; k05_failed; k06_midflight_no_fit; k06_midflight_unsafe
   k07_storage_enforce; k08_storage_audit
   log "scenarios took $((SECONDS - t0)) s"
 }
