@@ -21,7 +21,7 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 ## Toolchain (pinned)
 | Tool | Version | Notes |
 |---|---|---|
-| Go | 1.27.4 (`toolchain` in go.mod; `go 1.26.0` minimum) | brew |
+| Go | 1.27.5 (`toolchain` in go.mod, fetched by the go command; `go 1.26.0` minimum) | brew 1.27.4 + toolchain download |
 | Kubebuilder | 4.16.0 | layout go/v4 |
 | controller-runtime | v0.25.0 | k8s libs v0.37.0 |
 | controller-tools | v0.22.0 | `make manifests generate` |

@@ -1,8 +1,8 @@
 # Build the manager binary
 # Base images are pinned by multi-arch index digest (resolved 2026-12-13).
 # Override BASE_IMAGE to build from another registry or mirror (disconnected
-# installations), e.g. docker.io/library/golang:1.27.4@sha256:...
-ARG BASE_IMAGE=golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5
+# installations), e.g. docker.io/library/golang:1.27.5@sha256:...
+ARG BASE_IMAGE=golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ARG RUNTIME_IMAGE=gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # The builder runs on the build platform and cross-compiles, so an arm64
 # image builds on an amd64 runner without emulation.
