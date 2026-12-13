@@ -331,6 +331,16 @@ spec:
                       format: int32
                       minimum: 0
                       type: integer
+                    attributablePromotedPods:
+                      description: |-
+                        AttributablePromotedPods caps how many new-template production pods
+                        offset Peak during a BlueGreen promotion (N_p + h). It is set only for
+                        releases whose lifecycle CapacityOps follows (Flagger), where the
+                        promoted pods can be identified; otherwise promoted pods stay reserved
+                        until the release ends (R18).
+                      format: int32
+                      minimum: 0
+                      type: integer
                     baseline:
                       description: ReservedWorkload identifies a workload of a reservation.
                       properties:
@@ -370,6 +380,7 @@ spec:
                           enum:
                           - Fits
                           - Insufficient
+                          - Unsafe
                           - Unknown
                           - Unsupported
                           type: string
@@ -402,6 +413,24 @@ spec:
                           x-kubernetes-int-or-string: true
                         reasonCode:
                           maxLength: 64
+                          type: string
+                        storageDecision:
+                          description: |-
+                            StorageDecision is the storage preflight outcome the reservation was
+                            granted with (architecture §5.10).
+                          enum:
+                          - NotApplicable
+                          - Safe
+                          - Conflict
+                          - Unknown
+                          - Unsupported
+                          type: string
+                        storageDigest:
+                          description: |-
+                            StorageDigest binds the reservation to the storage facts it was
+                            evaluated on (claims, bound volumes, access and volume modes, read-only
+                            mounts). A change produces a new digest and a new evaluation.
+                          maxLength: 80
                           type: string
                       required:
                       - decision

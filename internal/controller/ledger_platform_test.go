@@ -18,6 +18,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -193,12 +194,40 @@ var _ = Describe("Ledger platform scenarios (Phase C)", func() {
 		d.Spec.Replicas = new(int32(5))
 		forbidden(operator.Update(ctx, &d))
 		forbidden(operator.SubResource("scale").Update(ctx, &d))
-		forbidden(operator.Create(ctx, &capacityv1alpha1.ReleaseRequest{ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: f.ns},
-			Spec: capacityv1alpha1.ReleaseRequestSpec{Target: capacityv1alpha1.WorkloadReference{Name: "app"}}}))
+		// Phase D: the Flagger gate creates the ReleaseRequest for a canary's
+		// revision, so the operator may create requests, never change or delete them.
+		Expect(operator.Create(ctx, &capacityv1alpha1.ReleaseRequest{ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: f.ns},
+			Spec: capacityv1alpha1.ReleaseRequestSpec{Target: capacityv1alpha1.WorkloadReference{Name: "app"}}})).To(Succeed())
 		cur := f.get(rr)
 		cur.Spec.Cancel = true
 		forbidden(operator.Update(ctx, cur))
 		forbidden(operator.Delete(ctx, cur))
+
+		By("the operator reads storage but cannot change claims, volumes, classes or StatefulSets (storage preflight)")
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "c25-data", Namespace: f.ns},
+			Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{Requests: rlist("storage", "1Gi")}}}
+		Expect(k8sClient.Create(ctx, pvc)).To(Succeed())
+		Expect(operator.List(ctx, &corev1.PersistentVolumeClaimList{}, client.InNamespace(f.ns))).To(Succeed())
+		Expect(operator.List(ctx, &corev1.PersistentVolumeList{})).To(Succeed())
+		Expect(operator.List(ctx, &storagev1.StorageClassList{})).To(Succeed())
+		forbidden(operator.Delete(ctx, pvc))
+		pvc.Spec.Resources.Requests = rlist("storage", "2Gi")
+		forbidden(operator.Update(ctx, pvc))
+		forbidden(operator.Create(ctx, &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "c25-pv-" + f.ns},
+			Spec: corev1.PersistentVolumeSpec{Capacity: rlist("storage", "1Gi"),
+				AccessModes:            []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/x"}}}}))
+		forbidden(operator.Create(ctx, &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "c25-sc-" + f.ns}, Provisioner: "x"}))
+		forbidden(operator.Create(ctx, &storagev1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "c25-va-" + f.ns},
+			Spec: storagev1.VolumeAttachmentSpec{Attacher: "x", NodeName: "n",
+				Source: storagev1.VolumeAttachmentSource{PersistentVolumeName: new("pv")}}}))
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: f.ns},
+			Spec: appsv1.StatefulSetSpec{ServiceName: "db", Replicas: new(int32(1)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "db"}},
+				Template: appTemplate("db", "10m")}}
+		Expect(k8sClient.Create(ctx, sts)).To(Succeed())
+		forbidden(operator.SubResource("scale").Update(ctx, sts))
+		forbidden(operator.Delete(ctx, sts))
 
 		By("a release author can submit and cancel requests in its namespace only, and never write status")
 		mine := &capacityv1alpha1.ReleaseRequest{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: f.ns},

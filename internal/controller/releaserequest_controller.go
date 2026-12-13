@@ -59,7 +59,7 @@ type ReleaseRequestReconciler struct {
 	Backoff wait.Backoff
 }
 
-// +kubebuilder:rbac:groups=capacity.capacityops.io,resources=releaserequests,verbs=get;list;watch
+// +kubebuilder:rbac:groups=capacity.capacityops.io,resources=releaserequests,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=capacity.capacityops.io,resources=releaserequests/status,verbs=get;update
 // +kubebuilder:rbac:groups=capacity.capacityops.io,resources=capacitypolicies,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=capacity.capacityops.io,resources=capacitypolicies/status,verbs=get;update
@@ -69,6 +69,9 @@ type ReleaseRequestReconciler struct {
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;persistentvolumes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=flagger.app,resources=canaries,verbs=get
 
 type relEvent struct {
 	kind, reason, note string
@@ -80,6 +83,10 @@ type plan struct {
 	status  capacityv1alpha1.ReleaseRequestStatus
 	events  []relEvent
 	requeue time.Duration
+	// evaluated and v carry the fresh capacity and storage verdict, when the
+	// decision evaluated them (the promotion re-check of the Flagger gate).
+	evaluated bool
+	v         verdict
 }
 
 func (p *plan) event(kind, reason, format string, args ...any) {
@@ -91,25 +98,32 @@ func (p *plan) event(kind, reason, format string, args ...any) {
 // entry that the next reconcile completes or withdraws; status alone never
 // authorizes anything.
 func (r *ReleaseRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	_, res, err := r.run(ctx, req.NamespacedName)
+	return res, err
+}
+
+// run is one reconcile. It also returns the decision's plan (nil when nothing
+// was decided), for the Flagger gate.
+func (r *ReleaseRequestReconciler) run(ctx context.Context, key types.NamespacedName) (*plan, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	backoff := r.Backoff
 	if backoff.Steps == 0 {
 		backoff = reservation.DefaultBackoff
 	}
 	p, err := reservation.Retry(ctx, backoff, func(ctx context.Context, _ int) (*plan, error) {
-		return r.attempt(ctx, req.NamespacedName)
+		return r.attempt(ctx, key)
 	})
 	switch {
 	case errors.Is(err, reservation.ErrBindingChanged):
 		log.Info("Namespace binding changed during admission; retrying")
-		return ctrl.Result{RequeueAfter: retryAfterRace}, nil
+		return nil, ctrl.Result{RequeueAfter: retryAfterRace}, nil
 	case errors.Is(err, reservation.ErrConflict):
 		log.Info("Ledger contention: retries exhausted; requeueing", "error", err.Error())
-		return ctrl.Result{RequeueAfter: retryAfterRace}, nil
+		return nil, ctrl.Result{RequeueAfter: retryAfterRace}, nil
 	case err != nil:
-		return ctrl.Result{}, err
+		return nil, ctrl.Result{}, err
 	case p == nil:
-		return ctrl.Result{}, nil
+		return nil, ctrl.Result{}, nil
 	}
 	for _, e := range p.events {
 		if r.Recorder != nil {
@@ -127,13 +141,13 @@ func (r *ReleaseRequestReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		// next reconcile decides again.
 		if err := r.Status().Update(ctx, updated); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: time.Second}, nil
+				return p, ctrl.Result{RequeueAfter: time.Second}, nil
 			}
-			return ctrl.Result{}, fmt.Errorf("update ReleaseRequest status: %w", err)
+			return p, ctrl.Result{}, fmt.Errorf("update ReleaseRequest status: %w", err)
 		}
 		log.Info("ReleaseRequest status updated", "phase", string(p.status.Phase), "reasonCode", p.status.ReasonCode)
 	}
-	return ctrl.Result{RequeueAfter: p.requeue}, nil
+	return p, ctrl.Result{RequeueAfter: p.requeue}, nil
 }
 
 // attempt reads everything fresh, decides, and applies the ledger mutation
@@ -158,6 +172,7 @@ func (r *ReleaseRequestReconciler) attempt(ctx context.Context, key types.Namesp
 	if err != nil {
 		return nil, err
 	}
+	d.p.evaluated, d.p.v = d.evaluated, d.v
 	if mut.Op != reservation.OpNone {
 		target := binding.Get(mut.Policy)
 		if target == nil {
@@ -184,6 +199,7 @@ func (r *ReleaseRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.LimitRange{}, r.requestsInNamespace()).
 		Watches(&corev1.Namespace{}, r.requestsInNamespaceObject()).
 		Watches(&autoscalingv2.HorizontalPodAutoscaler{}, r.requestsInNamespace()).
+		Watches(&corev1.PersistentVolumeClaim{}, r.requestsInNamespace()).
 		Watches(&appsv1.Deployment{}, r.requestsForWorkload()).
 		Named("releaserequest").
 		Complete(r)

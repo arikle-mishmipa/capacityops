@@ -51,6 +51,7 @@ crash.log
 # Lab and e2e run artifacts
 lab/**/out/
 tests/e2e/out/
+tests/kind/out/
 
 # Workstation-specific agent notes
 CLAUDE.local.md

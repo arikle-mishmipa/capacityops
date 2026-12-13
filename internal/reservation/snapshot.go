@@ -48,8 +48,15 @@ type Snapshot struct {
 // quotas are read (R3): a pod created in between is then counted in usage and
 // still reserved (twice), never zero times. reservations are the other
 // releases' outstanding ledger entries.
+//
+// promotedSince is set when CapacityOps follows the release's lifecycle
+// (Flagger) and its entry is claimed: production pods of a ReplicaSet created
+// at or after it are the promoted new-template pods (Flagger stamps a fresh
+// flagger-id on every promotion, so a promotion always creates a new primary
+// ReplicaSet). They are already in quota usage and offset the reservation (R18).
 func LoadSnapshot(ctx context.Context, r client.Reader, rr *capacityv1alpha1.ReleaseRequest,
-	policy *capacityv1alpha1.CapacityPolicySpec, reservations []capacity.Reservation, now time.Time) (*Snapshot, error) {
+	policy *capacityv1alpha1.CapacityPolicySpec, reservations []capacity.Reservation, now time.Time,
+	promotedSince *time.Time) (*Snapshot, error) {
 	ns := rr.Namespace
 	var deps appsv1.DeploymentList
 	if err := r.List(ctx, &deps, client.InNamespace(ns)); err != nil {
@@ -82,16 +89,16 @@ func LoadSnapshot(ctx context.Context, r client.Reader, rr *capacityv1alpha1.Rel
 		}
 	}
 	strategy := strategyOf(rr)
-	s.Revision = capacity.RevisionIdentity(workloadSpec(s.Target))
+	s.Revision = RevisionOf(s.Target)
 
 	// Pods first (R3), then quotas.
-	tw, oldTemplate, err := observeDeployment(ctx, r, s.Target, s.Revision, now)
+	tw, oldTemplate, err := observeDeployment(ctx, r, s.Target, s.Revision, now, nil)
 	if err != nil {
 		return nil, err
 	}
 	s.Obs.Target = tw
 	if s.Baseline != nil {
-		bw, _, err := observeDeployment(ctx, r, s.Baseline, capacity.RevisionIdentity(workloadSpec(s.Baseline)), now)
+		bw, _, err := observeDeployment(ctx, r, s.Baseline, RevisionOf(s.Baseline), now, promotedSince)
 		if err != nil {
 			return nil, err
 		}
@@ -155,6 +162,9 @@ func LoadSnapshot(ctx context.Context, r client.Reader, rr *capacityv1alpha1.Rel
 			rel.CandidateReplicas = *rr.Spec.Replicas
 		}
 		rel.ExistingCandidatePods = tw.RevisionPodsConsumed
+		if s.Obs.Baseline != nil {
+			rel.ExistingPromotedPods = s.Obs.Baseline.PromotedPodsConsumed
+		}
 	}
 	in.Release = rel
 
@@ -205,9 +215,9 @@ func observeRef(ctx context.Context, r client.Reader, ns string, ref capacityv1a
 		return WorkloadObservation{}, fmt.Errorf("read Deployment %s/%s: %w", ns, ref.Name, err)
 	}
 	if revision == "" { // baseline: its own current template
-		revision = capacity.RevisionIdentity(workloadSpec(&d))
+		revision = RevisionOf(&d)
 	}
-	w, _, err := observeDeployment(ctx, r, &d, revision, now)
+	w, _, err := observeDeployment(ctx, r, &d, revision, now, nil)
 	return w, err
 }
 
@@ -253,7 +263,7 @@ func observeOrphans(ctx context.Context, r client.Reader, ns string, ref capacit
 // template of the largest ReplicaSet that is not the revision (the old
 // template of a rolling update), if any.
 func observeDeployment(ctx context.Context, r client.Reader, d *appsv1.Deployment, revision string,
-	now time.Time) (WorkloadObservation, *corev1.PodTemplateSpec, error) {
+	now time.Time, promotedSince *time.Time) (WorkloadObservation, *corev1.PodTemplateSpec, error) {
 	w := WorkloadObservation{
 		Name: d.Name, Found: true, SpecReplicas: replicasOf(d),
 		Generation: d.Generation, ObservedGeneration: d.Status.ObservedGeneration,
@@ -274,6 +284,7 @@ func observeDeployment(ctx context.Context, r client.Reader, d *appsv1.Deploymen
 		return w, nil, fmt.Errorf("list ReplicaSets: %w", err)
 	}
 	isRevision := map[types.UID]bool{}
+	promotedRS := map[types.UID]bool{}
 	var old *appsv1.ReplicaSet
 	for i := range rss.Items {
 		rs := &rss.Items[i]
@@ -284,6 +295,10 @@ func observeDeployment(ctx context.Context, r client.Reader, d *appsv1.Deploymen
 		spec.Template = rs.Spec.Template
 		match := capacity.RevisionIdentity(spec) == revision
 		isRevision[rs.UID] = match
+		if match && promotedSince != nil &&
+			!rs.CreationTimestamp.Time.Truncate(time.Second).Before(promotedSince.Truncate(time.Second)) {
+			promotedRS[rs.UID] = true
+		}
 		if !match && (old == nil || rsReplicas(rs) > rsReplicas(old) ||
 			(rsReplicas(rs) == rsReplicas(old) && strings.Compare(rs.Name, old.Name) < 0)) {
 			old = rs
@@ -303,6 +318,9 @@ func observeDeployment(ctx context.Context, r client.Reader, d *appsv1.Deploymen
 			w.RevisionPodsCharged++
 			if capacity.CountsAsConsumed(p, now) {
 				w.RevisionPodsConsumed++
+				if ownerIn(p.OwnerReferences, promotedRS) {
+					w.PromotedPodsConsumed++
+				}
 			}
 		} else {
 			w.OtherPodsCharged++
@@ -313,6 +331,10 @@ func observeDeployment(ctx context.Context, r client.Reader, d *appsv1.Deploymen
 	}
 	return w, old.Spec.Template.DeepCopy(), nil
 }
+
+// RevisionOf returns the release identity of a Deployment's current
+// specification (D20).
+func RevisionOf(d *appsv1.Deployment) string { return capacity.RevisionIdentity(workloadSpec(d)) }
 
 func workloadSpec(d *appsv1.Deployment) capacity.WorkloadSpec {
 	return capacity.WorkloadSpec{Template: *d.Spec.Template.DeepCopy(), Strategy: *d.Spec.Strategy.DeepCopy(),

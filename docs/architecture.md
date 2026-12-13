@@ -45,8 +45,9 @@ flowchart LR
 | `api/v1alpha1` | `CapacityPolicy` (cluster) and `ReleaseRequest` (namespaced) CRDs |
 | `internal/capacity` | **Implemented.** Pure calculation over a normalized snapshot: per-pod quota charge, rollout stages, HPA protection, constraint-domain fit, structured decision, release identity. No API calls. |
 | `internal/reservation` | **Implemented (Phase C).** Ledger rules (pure: lookup, authorization, release safety, outstanding, queue order), binding resolution, snapshot loading with uncached reads, and the CAS store |
-| `internal/controller` | **Implemented for direct requests (Phase C).** ReleaseRequest state machine, queue, expiry, revocation; CapacityPolicy status and ledger sweeper. Flagger lifecycle monitoring is Phase D. |
-| `internal/integrations/flagger` | HTTP confirm-rollout handler, Canary status mapping, dynamic CRD discovery |
+| `internal/controller` | **Implemented.** ReleaseRequest state machine, queue, expiry, revocation; CapacityPolicy status and ledger sweeper (Phase C). Flagger lifecycle, gate decisions and the storage preflight wiring (Phase D). |
+| `internal/integrations/flagger` | **Implemented (Phase D).** HTTP gate for `confirm-rollout`, `confirm-promotion` and `rollback`; Canary read with discovery (absent CRD → not installed); deterministic ReleaseRequest creation |
+| `internal/storage` | **Implemented (Phase D).** Pure storage preflight: volume identity, access-mode compatibility across rollout stages (§5.10) |
 | `cmd` | Manager wiring, leader election, probes, metrics |
 
 ## 3. Flagger contract (v1.45.0: source, docs and Phase 1 measurements)
@@ -83,12 +84,32 @@ With an `autoscalerRef`, the target's HPA is live while Green runs and can grow 
 
 - `rollback` is polled every interval during `Progressing` (never seen during `Waiting`). Returning ≤ 202 aborts and removes Green.
 - `confirm-promotion` refused holds the rollout in `WaitingPromotion` without touching the primary. It is re-polled every second interval and sends `phase: Progressing`.
+- **The `rollback` hook is reached only when Green is ready** (Phase D, Kind run 2; source `pkg/controller/scheduler.go` lines 354–378). Each interval Flagger first checks the target Deployment (`IsCanaryReady`) and returns early while it is still rolling out. A mid-rollout revision whose pods cannot all be created (quota) therefore never reaches the hook. Flagger fails it only when the Deployment reports `ProgressDeadlineExceeded`, after its own `spec.progressDeadlineSeconds` (default 600 s). The Canary's `progressDeadlineSeconds` applies only when the Deployment reports `MinimumReplicasUnavailable`. Until then the partial Green holds quota, with `FailedCreate` events. A mid-rollout revision whose Green does become ready (it fits, but is refused for another reason such as storage) reaches the hook and can be aborted.
 
 **Failure to progress**
 
 - While the primary is not fully updated, Flagger halts analysis. If a production HPA is blocked by quota within `maxUnavailable`, the primary stays "available", the halt never times out, and Green keeps the quota that production needs.
 
-## 4. Release lifecycle *(implemented for direct requests in Phase C)*
+### 3.1 The gate as implemented (Phase D)
+
+CapacityOps serves three Flagger webhooks on its own port (`--gate-bind-address`, default `:8090`; `0` disables), behind the ClusterIP Service `capacityops-gate`:
+
+| Hook | URL | 200 when | Otherwise |
+|---|---|---|---|
+| `confirm-rollout` | `http://capacityops-gate.capacityops-system/gate/confirm-rollout` | the ledger authorizes the live revision (`reservation.Authorize`, fresh reads), or the namespace is in audit mode | 403 with the reason; Flagger stays `Waiting` and calls again every interval |
+| `confirm-promotion` | `…/gate/confirm-promotion` | authorized **and** the promotion stage still fits when re-evaluated now (E14b) | 403 `PromotionHeld`; the reservation is kept; Flagger stays in `WaitingPromotion` |
+| `rollback` | `…/gate/rollback` | enforce mode, the Canary is analysing, and the **running** revision is definitely not authorized (for example a mid-rollout revision refused for storage, D11). Flagger calls this hook only once Green is ready (D36) | 409 "no rollback"; Flagger continues |
+
+Every call follows the same path:
+1. Read the Canary through the uncached reader. A missing Flagger API returns 503; a missing Canary 404. Non-Deployment targets are `Unsupported` (403; 200 in audit mode).
+2. Create or get the ReleaseRequest for the **live** target template. The gate never uses Flagger's `checksum` for identity (§3). The name is `<canary>-<10 hex of sha256(revision, target UID, primary UID)>`. Concurrent and repeated calls, from Flagger retries or several CapacityOps replicas, converge on one request through `AlreadyExists` (AT10). A request that ended without deploying the revision for good (`Completed`, `Superseded`, `Expired`, or `Failed` with `CanaryFailed`) is followed by `-r2`, `-r3`, … up to 10 attempts. `Cancelled` and `QueueTimeout` are kept and the gate keeps holding. A request with that name whose spec does not match the canary is refused (403), so a user cannot pre-create a request that the gate would trust.
+3. Run the controller's own decision (the same code as a reconcile, including ledger writes), then answer from the ledger.
+
+Errors return 503, which Flagger treats as a refusal for the gates and as "no rollback" for `rollback`. The server runs on every replica: correctness comes from the ledger CAS, not from leadership. It limits bodies to 64 KiB, each call to 8 s, and in-flight calls to `--gate-max-in-flight` (default 8), answering 503 when busy. It is plain HTTP inside the cluster. The NetworkPolicy that admits only Flagger is Phase E (R23).
+
+**Failure direction.** If CapacityOps is down, `confirm-rollout` and `confirm-promotion` fail closed (Flagger waits), and `rollback` fails open (no abort): a down CapacityOps can never abort a rollout (R24).
+
+## 4. Release lifecycle *(direct requests: Phase C; Flagger: Phase D)*
 
 ```mermaid
 stateDiagram-v2
@@ -110,7 +131,8 @@ stateDiagram-v2
   Queued --> Cancelled
   Approved --> Cancelled
   Deploying --> Cancelled
-  Deploying --> Failed: target deleted or replaced
+  Deploying --> Failed: target deleted or replaced | Canary Failed (CanaryFailed) | Canary deleted (CanaryNotFound)
+  Deploying --> Completed: Canary Succeeded after the entry was created (CanarySucceeded)
   Completed --> [*]
   Failed --> [*]
   Expired --> [*]
@@ -131,9 +153,17 @@ The legal transitions are a table in code (`legalTransitions`, `internal/control
 - `RollingUpdate`: complete when the target runs the approved revision, is quiescent (observed generation current, all replicas updated and available, no surplus pods) and all its pods carry the revision.
 - `BlueGreen`: complete when Green is back to 0 with no pods and the baseline is quiescent.
 
-A promotion and a rollback both end in that state. Phase C therefore cannot tell success from rollback for BlueGreen; Phase D reads the Canary status for that.
+A promotion and a rollback both end in that state, so this rule cannot tell success from rollback for BlueGreen.
 
-**Conditions and reasons.** Each request carries `Approved`, `Reserved`, `CapacityAvailable` and `CapacityConflict` conditions. Each phase change has a machine-readable `reasonCode`, for example `Reserved`, `QueuedBehind`, `ConcurrencyLimit`, `LedgerFull`, `InsufficientQuota`, `ApprovalRevoked`, `RolloutStarted`, `RolloutQuiescent`, `ApprovalExpired`, `QueueTimeout`, `Superseded`, `Cancelled`, `PolicyConflict`, `NoPolicy`, `BindingChanged` or `ReservationLost`. `status.queuePosition` shows the position in the namespace queue.
+**Flagger-managed requests (Phase D).** Requests created by the gate carry an owner reference to the Canary and the labels `app.kubernetes.io/managed-by: capacityops` and `capacityops.io/source: flagger`. For them the Canary status decides:
+- **Claim** when Flagger starts the rollout (`Progressing`, `WaitingPromotion`, `Promoting`, `Finalising`) or when pods of the revision exist, whichever comes first.
+- **Completed** (`CanarySucceeded`) when the Canary is `Succeeded` and the target is quiescent. **Failed** (`CanaryFailed`) when it is `Failed` or terminating. A terminal Canary phase counts only if its `lastTransitionTime` is after the entry was created, so the previous rollout's `Succeeded` is never mistaken for this one's.
+- In both cases the entry becomes `Releasing` and is removed only through `ReleaseSafe`, after Green is back to 0 and its pods are gone (E10). During `Promoting` and `Finalising` the request is re-checked every 5 s.
+- **Promoted primary pods are attributed** (ends R18). Flagger sets a fresh random `flagger-id` annotation on every promotion, so each promotion creates a new primary ReplicaSet. Pods of the approved revision in primary ReplicaSets created at or after the claim are counted as consumed by the promotion reservation (`attributablePromotedPods`), up to the planned number.
+- **A new revision right after a promotion** does not make the promoted request `Superseded`. When CapacityOps sees the Canary `Promoting` or `Finalising` while the request's revision is live, it sets the `Promoted` condition; a later revision then ends the request as `Completed` (or `Failed` if Flagger failed the promotion). Found on Kind, where a release pushed seconds after `Succeeded` otherwise relabelled the promoted one (AT12b).
+- **Canary deleted**: the request fails with `CanaryNotFound`. **Flagger API missing**: the request waits with `FlaggerNotInstalled`; nothing is approved.
+
+**Conditions and reasons.** Each request carries `Approved`, `Reserved`, `CapacityAvailable`, `CapacityConflict` and, since Phase D, `StorageSafe` and `Promoted` conditions. Phase D adds the reason codes `CanarySucceeded`, `CanaryFailed`, `CanaryNotFound`, `FlaggerNotInstalled`, `PromotionHeld`, `StorageConflict`, `RevisionNotAuthorized`, `PromotionObserved` and the storage codes of §5.10. Each phase change has a machine-readable `reasonCode`, for example `Reserved`, `QueuedBehind`, `ConcurrencyLimit`, `LedgerFull`, `InsufficientQuota`, `ApprovalRevoked`, `RolloutStarted`, `RolloutQuiescent`, `ApprovalExpired`, `QueueTimeout`, `Superseded`, `Cancelled`, `PolicyConflict`, `NoPolicy`, `BindingChanged` or `ReservationLost`. `status.queuePosition` shows the position in the namespace queue.
 
 ## 5. Capacity calculation *(implemented in Phase B: `internal/capacity`)*
 
@@ -320,6 +350,45 @@ The engine never reads nodes. `Fits` means *namespace quota admission would acce
 
   These rest on unit tests, the cited source, and the Phase 1 measurements on Kind.
 
+### 5.10 Storage preflight *(Phase D: `internal/storage`, read-only)*
+
+A separate, pure check next to the capacity engine. It answers one question: **could the release's pods share persistent storage with other pods in a way the volume's access mode does not allow?** It reserves nothing and enforces nothing at admission.
+
+**Inputs** (`reservation.LoadStorage`, uncached reads): the namespace's PVCs, all PVs and StorageClasses, and every pod in the namespace (running and terminating, any owner, StatefulSets included). Volumes come from containers, init containers and sidecars, through both `volumeMounts` and `volumeDevices`.
+
+**Identity: what "the same storage" means.** Claims are never compared by name alone.
+- A bound claim resolves to its PV. The identity is the PV's backing source: CSI driver plus `volumeHandle` (hashed, `csi/<driver>/<16 hex>`, so handles never appear in status), NFS server and path, hostPath, local path, or the in-tree GCE PD, AWS EBS and Azure Disk IDs. Two different claims that resolve to the same backing volume are the same storage (S06).
+- A claim still pending with a dynamically provisioning class gets a claim identity (`claim/<uid>`), since a fresh volume will be provisioned for it.
+- A pending claim with a `no-provisioner` class or no class, a PV with another source, or a missing claim or PV gives **Unknown identity** (S09).
+- Claims bound to the same PV from other namespaces are read too (at most 8 such namespaces; more is an error, fail closed).
+
+**Stages.** The users of each identity are counted per rollout stage:
+- *Candidate*: the release's new pods (Green at its starting size) plus every other pod that mounts the identity.
+- *Promotion*: in addition, the new primary pods (BlueGreen) or the rolling surge (RollingUpdate).
+
+Read-only access is decided per pod, over containers, init containers (sidecars included) and ephemeral containers: a volume is read-only if every mount of it is `readOnly`, or if the claim volume itself is `readOnly`. A raw block device (`volumeDevices`) counts as writable. A claim that is declared but not mounted counts as writable (fail closed).
+
+**Rules** (identity with more than one user in a stage):
+
+| Access modes | Writers | Result |
+|---|---|---|
+| `ReadWriteOncePod` | any | `ExclusiveVolumeConflict` (S03) |
+| `ReadWriteMany` or `ReadOnlyMany` | at least one | `SharedWritableVolume` (S04): blocked by default; no compatibility policy exists yet |
+| `ReadWriteOnce` | at least one | `SharedWritableVolume` (S02, S08) |
+| `ReadWriteOnce` | none | `PotentialMultiAttachConflict` (S14): RWO cannot be attached to two nodes even read-only |
+| `ReadOnlyMany`/`ReadWriteMany` | none | safe (S07) |
+| none recorded | — | `StorageCompatibilityUnknown` |
+
+Other cases: an inline non-local volume source in the release (for example inline CSI or NFS) gives `UnsupportedStorageConfiguration`. Ephemeral volumes (`emptyDir`, generic ephemeral claims, ConfigMaps, Secrets, projected) are per pod and safe. Stateless workloads give `NotApplicable` (S01). Terminating pods still count as users (S11).
+
+**Decision.** `Safe`/`NotApplicable` pass; `Conflict` → decision `Unsafe`; `Unknown` → `Unknown`; `Unsupported` → `Unsupported`. Capacity is checked first, then storage; both must pass (S13). In enforce mode anything but a pass queues the release and the gate refuses. In audit mode the result is reported as a `StorageRisk` Warning event and the `StorageSafe` condition, and nothing is blocked (S12).
+
+**Binding.** The result is stored in `status.storage` (decision, reason, digest, up to 16 volumes and 16 issues with the users involved) and in the ledger entry's evidence (`storageDecision`, `storageDigest`). The digest covers the storage facts (claims, identities, access and volume modes, read-only flags), so a change to any of them changes the digest. The check runs on every reconcile and gate call, and PVC changes trigger a reconcile. If an unclaimed approval stops passing, it is revoked like a capacity change (S10). **An active reservation is never released because a new storage check fails**: the conflict is reported (`CapacityConflict` event) and, in enforce mode, the promotion is held.
+
+**Consequence for BlueGreen.** Green and the new primary pods run together during promotion. Any claim that is shared and writable is therefore a conflict at promotion by construction. Such workloads cannot be released by BlueGreen through CapacityOps in enforce mode; that is the intended, conservative result (R27).
+
+**Limits.** This is API-level validation. It says what the Kubernetes objects allow, not what the storage driver will do (a single-node Kind cluster, for example, lets two pods mount one RWO volume). It knows nothing about database schemas, application locking, file formats, corruption by application logic, replication or quorum, migrations, or rollback data compatibility, and separate volumes do not guarantee that the data is compatible. It covers managed release paths only: unmanaged pods can still mount any claim. StatefulSet pods are recognized as users of storage, but StatefulSet rollouts are not supported (§11.6).
+
 ## 6. Reservations and concurrency *(implemented in Phase C: `internal/reservation`, `internal/controller`)*
 
 > **A logical reservation holds no Kubernetes quota.** A ledger entry stops other *CapacityOps-managed* releases from being approved against the same capacity, and nothing else. Unmanaged pods, manual scaling, HPAs and other controllers can still consume that capacity, and the API server will admit them. CapacityOps detects this afterwards (`CapacityConflict`, revocation of unclaimed approvals) but cannot prevent it. §11.1 separates the four layers.
@@ -498,7 +567,7 @@ Request objects carry no finalizer. A deleted request's entry is handled by the 
 
 The race detector and repeated runs found no data race or double booking in the tests. That shows the absence of in-process data races in those runs. It does not prove distributed correctness, which rests on the protocol above and the API server's compare-and-swap.
 
-### 6.11 Expiry and the Phase D lifecycle contract
+### 6.11 Expiry and the Flagger lifecycle contract (implemented in Phase D)
 
 - **Unclaimed entries expire.** Expiry is evaluated against an injectable clock (tests use a fake clock and no long sleeps).
 - **Claimed entries never expire by time** (C09). They end only through `ReleaseSafe`.
@@ -510,16 +579,18 @@ The Flagger integration (Phase D) must:
 - release only through `ReleaseSafe`, after Green is back to 0 and its pods are gone, even after `Failed` (E10);
 - re-check the promotion stage at `confirm-promotion` and hold the promotion if it no longer fits (E14b).
 
-No renewal call is needed: an `Active` entry has no TTL.
+No renewal call is needed: an `Active` entry has no TTL. Phase D implements each item: the gate (§3.1), the claim and Canary mapping and promoted-pod attribution (§4), `ReleaseSafe` after `Failed` (envtest AT13 and the Kind failed-rollout scenario), and the promotion re-check (E14b).
 
 ## 7. Modes (D10)
 
 | | audit | enforce |
 |---|---|---|
-| Gate webhook | **not configured**; CapacityOps observes Canary and Deployment objects and reports | `confirm-rollout` configured on the Canary |
+| Gate webhook | **not needed**; if it is configured anyway it always answers 200 (and `rollback` never aborts) | `confirm-rollout`, `confirm-promotion` and `rollback` configured on the Canary (§3.1) |
 | Fits | reported | Approved, reservation written |
 | Insufficient / Unknown / Unsupported | reported (`CapacityAvailable=False`, Warning event) | Queued; gate returns non-2xx, so Flagger waits and retries |
-| Incompatible revision mid-rollout | reported | blocked or aborted through Flagger's `rollback` hook; the primary is never touched (D11) |
+| Incompatible revision mid-rollout | reported | aborted through Flagger's `rollback` hook when its Green becomes ready; a revision that does not fit quota is not reached by the hook and fails at the Deployment's progress deadline (D36). The primary is never touched |
+| Storage conflict or unknown storage (§5.10) | `StorageRisk` event and `StorageSafe=False` | queued; gate refuses |
+| Promotion no longer fits | reported | `confirm-promotion` refused; reservation kept |
 | CapacityOps unavailable | **no effect on any rollout** | new rollouts held (fail closed); running production unaffected. Break-glass: remove the webhook from the Canary. |
 
 Running production workloads never depend on CapacityOps: it is not in their data path or pod admission path. In audit mode it cannot block anything, because nothing calls it.
@@ -531,7 +602,9 @@ Running production workloads never depend on CapacityOps: it is not in their dat
 | Resource | Verbs | Why |
 |---|---|---|
 | pods, resourcequotas, limitranges, namespaces, deployments, replicasets, horizontalpodautoscalers, runtimeclasses | get, list, watch | snapshot inputs; read-only |
-| releaserequests | get, list, watch | the operator never creates, edits or deletes requests |
+| persistentvolumeclaims, persistentvolumes, storageclasses | get, list, watch | storage preflight (§5.10); read-only |
+| flagger.app canaries | get | Canary status (Phase D); read-only, no watch |
+| releaserequests | get, list, watch, **create** | the Flagger gate creates the request for a canary's live revision (Phase D). The operator never edits or deletes request specs |
 | releaserequests/status | get, update | report decisions |
 | capacitypolicies | get, list, watch, **update** | update is needed only to add and remove the ledger finalizer |
 | capacitypolicies/status | get, update | the ledger (compare-and-swap) and policy status |
@@ -539,7 +612,7 @@ Running production workloads never depend on CapacityOps: it is not in their dat
 | events.k8s.io events | create, patch | Kubernetes Events |
 | coordination.k8s.io leases | leader election (separate role) | |
 
-No create, delete, update, patch or scale on pods, Deployments, ReplicaSets, HPAs or quotas. C25 checks that each of these is refused for the operator, including the `scale` subresource. No cluster-admin.
+No create, delete, update, patch or scale on pods, Deployments, ReplicaSets, StatefulSets, HPAs or quotas. No write on PVCs, PVs, StorageClasses or VolumeAttachments. C25 checks that each of these is refused for the operator, including the `scale` subresource and StatefulSet pods. No cluster-admin.
 
 **Authorization boundary for direct requests.**
 - Creating a ReleaseRequest needs `create` on `releaserequests` in that namespace (the `releaserequest-editor-role`). It grants nothing else: no access to other namespaces, Deployments or status.
@@ -548,7 +621,8 @@ No create, delete, update, patch or scale on pods, Deployments, ReplicaSets, HPA
 - A policy editor can change policy specs, but not `status`, so not the ledger. Policy specs are cluster-wide and should be granted only to platform administrators. A policy editor can also remove the ledger finalizer, which drops logical reservations; treat that role as administrative.
 
 **Other measures.**
-- *(Planned, Phases D–E.)* The webhook will be served over a ClusterIP Service on a separate port, with a chart NetworkPolicy that allows ingress only from the Flagger namespace. It is never exposed outside the cluster.
+- The gate is served on a separate port behind a ClusterIP Service (Phase D). It is never exposed outside the cluster. *(Planned, Phase E.)* A chart NetworkPolicy that allows ingress only from the Flagger namespace, and optionally TLS. Until then any pod in the cluster can call the gate (R23).
+- A gate caller can only make CapacityOps evaluate a canary that exists. It cannot choose the revision (the live template decides), approve anything the ledger would not, or make the rollback hook abort a revision that is authorized.
 - Non-root distroless image, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, resource requests and limits, liveness and readiness probes.
 
 ## 9. Key decisions
@@ -570,7 +644,7 @@ Decisions D10–D20 were approved by the project owner on 2026-12-13, after the 
 | # | Decision | Reason |
 |---|---|---|
 | D10 | **Audit mode needs no gate webhook.** In audit mode CapacityOps only observes and reports; the `confirm-rollout` webhook is configured only for enforcement. | E11: a configured but unreachable gate holds rollouts, which audit mode must never do (R4) |
-| D11 | **Block or abort an incompatible new revision during an active rollout** (enforce mode), through the Flagger `rollback` hook, and never by touching the production (primary) workload. | E7: no second gate call for a mid-rollout revision; E14a: `rollback` aborts safely (R5) |
+| D11 | **Block or abort an incompatible new revision during an active rollout** (enforce mode), through the Flagger `rollback` hook, and never by touching the production (primary) workload. **Narrowed by D36** after Phase D measurements. | E7: no second gate call for a mid-rollout revision; E14a: `rollback` aborts safely (R5) |
 | D12 | **`CapacityPolicy.status` is the authoritative reservation ledger.** Every ledger change is a compare-and-swap on the policy's `resourceVersion`. A ReleaseRequest in `Approved` does not authorize anything unless the ledger holds a valid reservation for it. Leader election stays, but only as a performance measure. **Supersedes the correctness claim of D2.** | client-go leader election has no fencing; two deciders could double-book (review F-03) |
 | D13 | **Keep exactly two CRDs for the MVP.** | Original brief; the ledger fits in `CapacityPolicy.status` (D12) |
 | D14 | **Production HPA protection is a policy:** `NextScaleUp` (default), `MaxReplicas`, `FixedReplicas`, `Percentage`, or `None`. It follows each HPA's real `behavior`, replica limits and disabled scale-up. `NextScaleUp` protects one scale-up step, **not** growth to `maxReplicas` for the whole rollout. Green is sized at its actual starting replica count; promotion, rollback and cleanup demand are still computed. **Revises D9.** | `MaxReplicas` for both production and Green stacked two worst cases and would queue most releases (review F-08) |
@@ -594,6 +668,19 @@ Decisions D21–D28 were made in Phase C (2026-12-13), within the approved Phase
 | D27 | **Completion rule for direct requests** (§4). BlueGreen success and rollback cannot be told apart until Phase D. | Without Flagger only Deployments and pods are visible |
 | D28 | **The sweeper writes all changes of one pass in one CAS** (`Store.ApplyAll`, existing entries only). New entries go only through `Store.Apply`. | With one CAS per entry, sweeping a full ledger took 52 s; batched it takes 11 s |
 
+Decisions D29–D35 were made in Phase D (2026-12-13), within the approved Phase D scope and the storage amendment.
+
+| # | Decision | Reason |
+|---|---|---|
+| D29 | **The gate creates the ReleaseRequest itself** (operator gains `create` on `releaserequests`), named deterministically from the canary, the live revision and the target and primary UIDs. | Idempotent across retries and replicas without a lock (AT10, T25); the request is the audit trail of every gate decision |
+| D30 | **The Canary is read, not watched**, through the uncached reader on each reconcile and gate call; Flagger requests are re-checked every 5 s only while promoting or finalising. | No dynamic informer; works when Flagger is absent (AT19); bounded load |
+| D31 | **A terminal Canary phase counts only if it is newer than the ledger entry.** | Flagger keeps the previous rollout's `Succeeded` until it starts the next one |
+| D32 | **Promoted primary pods are attributed by ReplicaSet creation time** (≥ the claim time, truncated to seconds), up to the planned count. | Flagger creates a new primary ReplicaSet on every promotion (random `flagger-id`); no Flagger API exposes the mapping (ends R18) |
+| D33 | **The gate runs on every replica; `rollback` answers 200 only for a definite, enforce-mode refusal of the running revision.** Every doubt (errors, audit, unknown) means "no rollback". | Correctness comes from the ledger CAS (D12); a broken CapacityOps must never abort rollouts |
+| D34 | **Storage preflight is a separate pure check, combined after capacity**, with its own result in `status.storage` and in the ledger evidence. Unknown and Unsupported never pass in enforce mode. | Storage amendment: an independent, extensible preflight; no ledger redesign |
+| D35 | **Storage identity is the backing volume, not the claim name**; volume handles are hashed before they are stored. | Different claims can resolve to the same volume (S06); handles may be sensitive |
+| D36 | **The rollback lever covers mid-rollout revisions whose Green becomes ready** (refused for storage, policy or capacity reasons that quota admission still admits). For a mid-rollout revision that does not fit quota, Flagger never calls the hook (§3), and CapacityOps cannot stop the target's own rollout without write access, which it must not have. It reports the change (the old request becomes `Superseded`, its reservation stays counted while its pods run), and managed targets must set a short `spec.progressDeadlineSeconds` (for example 60–120 s) so Flagger fails the rollout quickly. Preventing the template change itself is admission work (Phase E). **Narrows D11.** | Measured in Kind runs 2 and 3 and in the Flagger v1.45.0 source |
+
 ## 10. Risks
 
 | # | Risk | Evidence | Planned mitigation |
@@ -602,7 +689,7 @@ Decisions D21–D28 were made in Phase C (2026-12-13), within the approved Phase
 | R2 | **Premature reservation release** for failed or superseded releases | E10: Green runs on after `Failed`; E9: quota freed about 3s after `Failed` | **Phase C:** `Releasing` state; removal only when `ReleaseSafe` holds (§6.2) |
 | R3 | **Accounting race** between `ResourceQuota.status.used` and actual pods (admission charges synchronously, release lags deletion; the two cannot be read atomically) | terminating pods stay charged (E1) | list pods before reading quota; do not count terminating pods as consumed; any doubt counts twice, never zero times |
 | R4 | **Audit mode when CapacityOps is down** | E11 | audit without a gate webhook (§7) |
-| R5 | **Unapproved revision mid-rollout** | E7 | detect by template watch; abort via the `rollback` webhook in enforce mode (works: E14a) |
+| R5 | **Unapproved revision mid-rollout** | E7; Phase D Kind K06a/K06b | **Phase D:** aborted through the `rollback` hook when its Green becomes ready (K06b). A revision that does not fit is not reached by the hook (D36): its partial Green holds quota until the Deployment's progress deadline. Short `progressDeadlineSeconds` bounds it; Phase E admission can refuse the template change |
 | R6 | **Manifest `replicas` bypass** | E8d | document the requirement; detect and report `CapacityConflict` |
 | R7 | **Promotion cannot fit** after Green was approved (quota or demand changed) | E7, E10 | reserve `G + S` up front; re-check at `confirm-promotion` (holding works: E14b) |
 | R8 | **Slow recovery after refused creates** (ReplicaSet backoff) | E3c, E10b | prevent refusals; do not assume freed quota is used immediately |
@@ -620,6 +707,14 @@ Decisions D21–D28 were made in Phase C (2026-12-13), within the approved Phase
 | R20 | **Overlapping policy selectors are not refused at creation**; the affected namespaces block in enforce mode until fixed | D21 | `NamespaceConflict` condition and events; Phase E admission policy |
 | R21 | **Stuck ledger finalizer** if the operator is removed before its policies | ledger finalizer | delete policies before uninstalling; manual removal (§6.9) drops logical reservations only |
 | R22 | **Head-of-line blocking**: a large head blocks its namespace queue for up to `queueTimeout` | D24 | cancel or lower `queueTimeout`; position shown in `status.queuePosition` |
+| R23 | **The gate is plain HTTP and any in-cluster pod can call it** until the Phase E NetworkPolicy | Phase D scope | callers cannot choose the revision or force approval (§8); Phase E NetworkPolicy, optional TLS |
+| R24 | **`rollback` fails open**: if CapacityOps is down during an analysis, a mid-rollout revision that does not fit is not aborted | D33 | deliberate (a down operator must not abort rollouts); the revision is still reported on recovery |
+| R25 | **Promoted-pod attribution relies on ReplicaSet creation time** and on Flagger creating a new primary ReplicaSet per promotion (true for v1.45.0) | D32, Flagger source | re-verify on every Flagger upgrade; a missed attribution only over-reserves; an offset is capped at the planned promotion pods |
+| R26 | **Storage loader cost**: every decision lists PVCs in the namespace and all PVs and StorageClasses | `LoadStorage` | acceptable for small and medium clusters; cache PVs and StorageClasses if measurements require it |
+| R27 | **BlueGreen with any shared writable claim always conflicts at promotion** in enforce mode | §5.10 | intended; such workloads need another release method or a future compatibility policy (§11.6) |
+| R28 | **Storage checks are API-level only**; driver, attach/detach and node topology behaviour are not verified | §5.10 | stated in docs and status messages; VolumeAttachment and topology are future work |
+| R29 | **Flagger API version drift**: the Canary is read unstructured from `flagger.app/v1beta1` | vendored CRD v1.45.0 | pin Flagger; re-run the Kind scenarios on upgrade |
+| R30 | **Partial Green from a mid-rollout revision that does not fit** consumes quota (and may starve production HPA scale-up) until the target Deployment's progress deadline | Kind K06a | short `progressDeadlineSeconds` on managed targets (documented requirement); Phase E admission |
 
 ## 11. Boundaries and future work
 
@@ -689,3 +784,17 @@ None of these are implemented: node allocatable, Cluster Autoscaler maximum size
 - **depends on provisioning**: what needs new nodes or cloud quota.
 
 These kinds are never merged into one `Fits`.
+
+### 11.6 Storage protection (future phase, recorded by the Phase D amendment)
+
+Phase D adds only the read-only preflight of §5.10. A separate Storage Protection phase may add:
+- configurable, application-managed storage compatibility policies (for example "this RWX claim is safe for concurrent writers");
+- native StatefulSet rollout protection (Phase D recognizes StatefulSet pods as storage users but does not gate StatefulSet rollouts);
+- storage admission enforcement for pods that bypass the gate;
+- atomic storage reservations (the ledger holds none for storage);
+- VolumeAttachment lifecycle validation (attach and detach in progress);
+- CSI topology and availability-zone restrictions;
+- storage fencing;
+- awareness of volume cloning and snapshots;
+- application-specific compatibility hooks;
+- GKE, EKS and OpenShift storage integration.

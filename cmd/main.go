@@ -26,6 +26,7 @@ import (
 
 	capacityv1alpha1 "github.com/arikle-mishmipa/capacityops/api/v1alpha1"
 	"github.com/arikle-mishmipa/capacityops/internal/controller"
+	"github.com/arikle-mishmipa/capacityops/internal/integrations/flagger"
 	"github.com/arikle-mishmipa/capacityops/internal/reservation"
 	// +kubebuilder:scaffold:imports
 )
@@ -52,6 +53,8 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var gateAddr string
+	var gateMaxInFlight int
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -70,6 +73,11 @@ func main() {
 		"The directory that contains the metrics server certificate.")
 	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
+	flag.StringVar(&gateAddr, "gate-bind-address", ":8090",
+		"Address of the Flagger gate (confirm-rollout, confirm-promotion, rollback). Set to 0 to disable it. "+
+			"Serve it through a ClusterIP Service only; never expose it outside the cluster.")
+	flag.IntVar(&gateMaxInFlight, "gate-max-in-flight", 8,
+		"Gate calls served at once; further calls get 503 and Flagger retries on its next interval.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	opts := zap.Options{
@@ -177,16 +185,29 @@ func main() {
 	// compare-and-swap, so correctness does not depend on leader election (D12).
 	store := &reservation.Store{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient()}
 	recorder := mgr.GetEventRecorder("capacityops")
-	if err := (&controller.ReleaseRequestReconciler{
+	releases := &controller.ReleaseRequestReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Clock:     clock.RealClock{},
 		Recorder:  recorder,
 		Store:     store,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if err := releases.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "releaserequest")
 		os.Exit(1)
+	}
+	// The Flagger gate is optional: without the Canary CRD every gate call is
+	// refused and direct ReleaseRequests keep working (AT19).
+	var gate *flagger.Server
+	if gateAddr != "0" {
+		gateLog := ctrl.Log.WithName("flagger-gate")
+		gate = flagger.NewServer(gateAddr,
+			flagger.NewHandler(mgr.GetAPIReader(), mgr.GetClient(), releases, gateLog, gateMaxInFlight).Routes(), gateLog)
+		if err := mgr.Add(gate); err != nil {
+			setupLog.Error(err, "Failed to add the Flagger gate")
+			os.Exit(1)
+		}
 	}
 	if err := (&controller.CapacityPolicyReconciler{
 		Client:    mgr.GetClient(),
@@ -207,6 +228,12 @@ func main() {
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
 		os.Exit(1)
+	}
+	if gate != nil {
+		if err := mgr.AddReadyzCheck("gate", gate.Ready); err != nil {
+			setupLog.Error(err, "Failed to set up gate ready check")
+			os.Exit(1)
+		}
 	}
 
 	setupLog.Info("Starting manager")

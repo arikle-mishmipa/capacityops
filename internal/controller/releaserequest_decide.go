@@ -13,12 +13,15 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capacityv1alpha1 "github.com/arikle-mishmipa/capacityops/api/v1alpha1"
 	"github.com/arikle-mishmipa/capacityops/internal/capacity"
+	"github.com/arikle-mishmipa/capacityops/internal/integrations/flagger"
 	"github.com/arikle-mishmipa/capacityops/internal/reservation"
+	"github.com/arikle-mishmipa/capacityops/internal/storage"
 )
 
 const (
@@ -37,6 +40,13 @@ type decision struct {
 	p       *plan
 	snap    *reservation.Snapshot
 	result  *capacity.Result
+	st      *storage.Result
+	// v is the combined verdict of the capacity and storage checks; valid
+	// once evaluated is true.
+	v         verdict
+	evaluated bool
+	// canary is the release's Flagger Canary (Flagger requests only).
+	canary *flagger.Canary
 }
 
 func (d *decision) metaNow() metav1.Time { return metav1.NewTime(d.now) }
@@ -69,8 +79,19 @@ func (d *decision) decide() (reservation.Mutation, error) {
 	if gov != nil {
 		spec = &gov.Spec
 	}
+	var canaryErr error
+	var since *time.Time
+	if d.isFlagger() {
+		d.canary, canaryErr = flagger.GetCanary(d.ctx, d.r.APIReader, rr.Namespace, rr.Spec.Flagger.CanaryName)
+		if canaryErr != nil && !apierrors.IsNotFound(canaryErr) && !errors.Is(canaryErr, flagger.ErrNotInstalled) {
+			return reservation.Mutation{}, fmt.Errorf("read Canary %s: %w", rr.Spec.Flagger.CanaryName, canaryErr)
+		}
+		if d.own != nil && d.own.Entry.ClaimedAt != nil {
+			since = &d.own.Entry.ClaimedAt.Time
+		}
+	}
 	snap, err := reservation.LoadSnapshot(d.ctx, d.r.APIReader, rr, spec,
-		reservation.EngineReservations(d.binding.Policies, rr.UID), d.now)
+		reservation.EngineReservations(d.binding.Policies, rr.UID), d.now, since)
 	switch {
 	case errors.Is(err, reservation.ErrTargetMismatch):
 		return d.finish(capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonTargetMismatch, err.Error())
@@ -91,9 +112,24 @@ func (d *decision) decide() (reservation.Mutation, error) {
 		pinned = rr.Status.Identity.Revision
 	}
 	if pinned != "" && pinned != snap.Revision {
+		if to, code, msg, ok := d.promotedThenReplaced(snap.Revision); ok {
+			d.p.event(evNormal, code, "%s", msg)
+			return d.finish(to, code, msg)
+		}
 		d.p.event(evNormal, capacityv1alpha1.ReasonSuperseded, "target now runs revision %s", snap.Revision)
 		return d.finish(capacityv1alpha1.PhaseSuperseded, capacityv1alpha1.ReasonSuperseded,
 			fmt.Sprintf("the target's revision changed from %s to %s", pinned, snap.Revision))
+	}
+
+	if d.isFlagger() {
+		switch {
+		case apierrors.IsNotFound(canaryErr):
+			d.p.event(evWarning, capacityv1alpha1.ReasonCanaryNotFound, "Canary %s no longer exists", rr.Spec.Flagger.CanaryName)
+			return d.finish(capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonCanaryNotFound,
+				"Canary "+rr.Spec.Flagger.CanaryName+" no longer exists")
+		case canaryErr != nil && d.own == nil:
+			return reservation.Mutation{}, d.wait(capacityv1alpha1.ReasonFlaggerNotInstalled, canaryErr.Error())
+		}
 	}
 
 	if gov == nil {
@@ -102,6 +138,11 @@ func (d *decision) decide() (reservation.Mutation, error) {
 	res := capacity.Evaluate(snap.Input)
 	d.result = &res
 	fillEvaluation(&d.p.status, &res)
+	if err := d.checkStorage(); err != nil {
+		return reservation.Mutation{}, err
+	}
+	d.v, d.evaluated = combine(&res, d.st), true
+	d.p.status.Decision = d.v.decision
 	d.p.status.Mode = gov.Spec.Mode
 	d.p.status.Policy = gov.Name
 	d.p.status.TargetUID = snap.Target.UID
@@ -291,12 +332,12 @@ func (d *decision) holding(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 	}
 
 	// Reserved (unclaimed).
-	if reservation.RolloutStarted(obs) {
+	if reservation.RolloutStarted(obs) || d.canaryStarted() {
 		e.State = capacityv1alpha1.ReservationActive
 		e.ClaimedAt = new(d.metaNow())
 		e.ExpiresAt = nil
-		e.Outstanding = reservation.RefreshOutstanding(e, obs.Target.RevisionPodsConsumed)
-		d.p.event(evNormal, capacityv1alpha1.ReasonRolloutStarted, "pods of revision %s observed; reservation %s is active",
+		e.Outstanding = reservation.RefreshOutstanding(e, obs.Target.RevisionPodsConsumed, 0)
+		d.p.event(evNormal, capacityv1alpha1.ReasonRolloutStarted, "rollout of revision %s started; reservation %s is active",
 			e.Identity.Revision, e.ID)
 		return d.approvedWith(gov, e, capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted,
 			"rollout started; the reservation no longer lapses by time")
@@ -315,13 +356,13 @@ func (d *decision) holding(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 		return reservation.Mutation{Op: reservation.OpRemove, Policy: gov.Name, ID: e.ID},
 			d.wait(capacityv1alpha1.ReasonAuditMode, "policy switched to audit mode; the unclaimed reservation was withdrawn")
 	}
-	// Revalidate: the approval must still fit fresh state, or it is revoked.
-	if d.result.Decision != capacity.DecisionFits {
-		d.cond(capacityv1alpha1.ConditionCapacityConflict, true, string(d.result.Reason), d.result.Message)
-		d.p.event(evWarning, capacityv1alpha1.ReasonApprovalRevoked, "approval revoked before the rollout started: %s",
-			d.result.Message)
+	// Revalidate: the approval must still pass every check on fresh state
+	// (capacity and storage), or it is revoked.
+	if !d.v.ok {
+		d.cond(capacityv1alpha1.ConditionCapacityConflict, true, d.v.code, d.v.msg)
+		d.p.event(evWarning, capacityv1alpha1.ReasonApprovalRevoked, "approval revoked before the rollout started: %s", d.v.msg)
 		mut := reservation.Mutation{Op: reservation.OpRemove, Policy: gov.Name, ID: e.ID}
-		return mut, d.wait(capacityv1alpha1.ReasonApprovalRevoked, "approval revoked: "+d.result.Message)
+		return mut, d.wait(capacityv1alpha1.ReasonApprovalRevoked, "approval revoked: "+d.v.msg)
 	}
 	fresh := d.entry(gov, e.CreatedAt, e.ExpiresAt)
 	return d.approvedWith(gov, fresh, capacityv1alpha1.PhaseApproved, capacityv1alpha1.ReasonReserved, d.result.Message)
@@ -331,19 +372,32 @@ func (d *decision) holding(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 // changes (that would free nothing); conflicts are reported instead.
 func (d *decision) active(gov *capacityv1alpha1.CapacityPolicy, e *capacityv1alpha1.LedgerReservation) (reservation.Mutation, error) {
 	obs := d.snap.Obs
-	if reservation.RolloutFinished(e.Strategy, obs) {
+	if d.isFlagger() {
+		// The Canary says how the rollout ended (success or rollback).
+		if to, code, msg, ok := d.flaggerEnd(e); ok {
+			d.p.event(evNormal, code, "%s", msg)
+			return d.finish(to, code, msg)
+		}
+		if d.canary != nil && (d.canary.Phase == flagger.PhasePromoting || d.canary.Phase == flagger.PhaseFinalising) {
+			d.cond(capacityv1alpha1.ConditionPromoted, true, capacityv1alpha1.ReasonPromotionObserved,
+				"Flagger is promoting this revision to "+d.canary.PrimaryName())
+		}
+	} else if reservation.RolloutFinished(e.Strategy, obs) {
 		d.p.event(evNormal, capacityv1alpha1.ReasonRolloutQuiescent, "the release's workloads are at rest")
 		return d.finish(capacityv1alpha1.PhaseCompleted, capacityv1alpha1.ReasonRolloutQuiescent,
-			"the release's workloads are at rest (direct request; success and rollback are not distinguished before Phase D)")
+			"the release's workloads are at rest (direct request: success and rollback are not distinguished)")
 	}
-	e.Outstanding = reservation.RefreshOutstanding(e, obs.Target.RevisionPodsConsumed)
+	e.Outstanding = reservation.RefreshOutstanding(e, obs.Target.RevisionPodsConsumed, d.promotedPods())
 	e.PolicyGeneration = gov.Generation
-	fits := d.result.Decision == capacity.DecisionFits
-	if !fits && !conditionTrue(d.rr.Status.Conditions, capacityv1alpha1.ConditionCapacityConflict) {
-		d.p.event(evWarning, capacityv1alpha1.ReasonCapacityConflict, "rollout in progress but capacity no longer fits: %s",
-			d.result.Message)
+	if !d.v.ok && !conditionTrue(d.rr.Status.Conditions, capacityv1alpha1.ConditionCapacityConflict) {
+		d.p.event(evWarning, capacityv1alpha1.ReasonCapacityConflict,
+			"rollout in progress but the release no longer passes its checks; the reservation is kept: %s", d.v.msg)
 	}
-	return d.approvedWith(gov, e, capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted, "rollout in progress")
+	mut, err := d.approvedWith(gov, e, capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted, "rollout in progress")
+	if d.finishing() {
+		d.p.requeue = minDuration(d.p.requeue, resyncFinishing)
+	}
+	return mut, err
 }
 
 // approvedWith reports an approval backed by entry e, writing e if it changed.
@@ -358,10 +412,10 @@ func (d *decision) approvedWith(gov *capacityv1alpha1.CapacityPolicy, e *capacit
 	mirrorReservation(&d.p.status, gov.Name, e)
 	d.cond(capacityv1alpha1.ConditionApproved, true, code, "authorized by ledger entry "+e.ID+" in policy "+gov.Name)
 	d.cond(capacityv1alpha1.ConditionReserved, true, string(e.State), "ledger entry "+e.ID+" is "+string(e.State))
-	fits := d.result.Decision == capacity.DecisionFits
-	conflictMsg := "capacity still fits"
+	fits := d.v.ok
+	conflictMsg := "capacity still fits and storage is compatible"
 	if !fits {
-		conflictMsg = d.result.Message
+		conflictMsg = d.v.msg
 	}
 	d.cond(capacityv1alpha1.ConditionCapacityConflict, !fits, map[bool]string{true: capacityv1alpha1.ReasonNoConflict,
 		false: capacityv1alpha1.ReasonCapacityConflict}[fits], conflictMsg)
@@ -423,8 +477,8 @@ func (d *decision) waiting(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 		return reservation.Mutation{}, d.queued(capacityv1alpha1.ReasonConcurrencyLimit,
 			fmt.Sprintf("%d releases hold reservations in the namespace (maxConcurrentRollouts %d)", n, gov.Spec.MaxConcurrentRollouts))
 	}
-	if d.result.Decision != capacity.DecisionFits {
-		return reservation.Mutation{}, d.queued(string(d.result.Reason), d.result.Message)
+	if !d.v.ok {
+		return reservation.Mutation{}, d.queued(d.v.code, d.v.msg)
 	}
 	if len(gov.Status.Reservations) >= capacityv1alpha1.MaxLedgerEntries {
 		return d.ledgerFullMut()
@@ -433,9 +487,9 @@ func (d *decision) waiting(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 	// Admit: write the ledger (CAS + binding check), then report.
 	e := d.entry(gov, d.metaNow(), nil)
 	to, code, msg := capacityv1alpha1.PhaseApproved, capacityv1alpha1.ReasonReserved, d.result.Message
-	if reservation.RolloutStarted(d.snap.Obs) {
+	if reservation.RolloutStarted(d.snap.Obs) || d.canaryStarted() {
 		e.State, e.ClaimedAt, e.ExpiresAt = capacityv1alpha1.ReservationActive, new(d.metaNow()), nil
-		to, code, msg = capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted, "pods of the release already exist"
+		to, code, msg = capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted, "the rollout already started"
 	}
 	d.own = &reservation.Located{Policy: gov} // no previous entry: always written
 	d.p.event(evNormal, "Reserved", "reservation %s written to policy %s: %s", e.ID, gov.Name, d.result.Message)
@@ -468,9 +522,9 @@ func (d *decision) ledgerFull() (*plan, error) {
 // audit reports without reserving (D10): the request is never blocked, and
 // the ledger is never written.
 func (d *decision) audit() (reservation.Mutation, error) {
-	msg := "audit mode: not enforced, no reservation; capacity decision: " + d.result.Message
-	if d.result.Decision != capacity.DecisionFits && d.rr.Status.Decision != capacityv1alpha1.Decision(d.result.Decision) {
-		d.p.event(evWarning, "CapacityViolation", "audit mode, not enforced: %s", d.result.Message)
+	msg := "audit mode: not enforced, no reservation; decision: " + d.v.msg
+	if !d.v.ok && d.rr.Status.Decision != d.v.decision {
+		d.p.event(evWarning, "CapacityViolation", "audit mode, not enforced: %s", d.v.msg)
 	}
 	to := capacityv1alpha1.PhaseApproved
 	if d.rr.Status.Phase == capacityv1alpha1.PhaseDeploying {
@@ -514,6 +568,13 @@ func (d *decision) entry(gov *capacityv1alpha1.CapacityPolicy, created metav1.Ti
 		ExpiresAt:   expires,
 		Evidence: capacityv1alpha1.ReservationEvidence{Decision: capacityv1alpha1.Decision(res.Decision),
 			ReasonCode: string(res.Reason), EvaluatedAt: d.metaNow()},
+	}
+	if d.st != nil {
+		e.Evidence.StorageDecision = capacityv1alpha1.StorageDecision(d.st.Decision)
+		e.Evidence.StorageDigest = d.st.Digest
+	}
+	if d.isFlagger() && e.Strategy == capacityv1alpha1.StrategyBlueGreen {
+		e.AttributablePromotedPods = res.AttributablePromotedPods
 	}
 	if snap.Baseline != nil {
 		e.Baseline = &capacityv1alpha1.ReservedWorkload{Name: snap.Baseline.Name, UID: snap.Baseline.UID}

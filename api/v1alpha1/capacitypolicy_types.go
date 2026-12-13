@@ -220,6 +220,16 @@ type ReservationEvidence struct {
 	// +optional
 	LimitingRemaining *resource.Quantity `json:"limitingRemaining,omitempty"`
 	EvaluatedAt       metav1.Time        `json:"evaluatedAt"`
+	// StorageDecision is the storage preflight outcome the reservation was
+	// granted with (architecture §5.10).
+	// +optional
+	StorageDecision StorageDecision `json:"storageDecision,omitempty"`
+	// StorageDigest binds the reservation to the storage facts it was
+	// evaluated on (claims, bound volumes, access and volume modes, read-only
+	// mounts). A change produces a new digest and a new evaluation.
+	// +kubebuilder:validation:MaxLength=80
+	// +optional
+	StorageDigest string `json:"storageDigest,omitempty"`
 }
 
 // LedgerReservation is one entry of the authoritative reservation ledger (D12).
@@ -261,6 +271,14 @@ type LedgerReservation struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	AttributablePods int32 `json:"attributablePods,omitempty"`
+	// AttributablePromotedPods caps how many new-template production pods
+	// offset Peak during a BlueGreen promotion (N_p + h). It is set only for
+	// releases whose lifecycle CapacityOps follows (Flagger), where the
+	// promoted pods can be identified; otherwise promoted pods stay reserved
+	// until the release ends (R18).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	AttributablePromotedPods int32 `json:"attributablePromotedPods,omitempty"`
 	// Outstanding is Peak minus the charge of the release's own pods that
 	// already exist (and are therefore in quota usage), floored at zero. Other
 	// releases' evaluations count Outstanding, never Peak.

@@ -1,6 +1,6 @@
 # CapacityOps
 
-> **Status: early development (roadmap Phase C of A–G complete).** The CRD contract, a tested capacity engine, the authoritative reservation ledger and the release controller for directly submitted ReleaseRequests exist and are tested against a real API server (envtest). The Flagger gate, admission enforcement and the Helm chart are **not implemented yet**. A reservation is logical: it keeps CapacityOps-managed releases from double-booking quota, but holds no Kubernetes quota and does not stop other workloads. So CapacityOps **does not protect a cluster today**. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works and what has been tested.
+> **Status: early development (roadmap Phase D of A–G complete, on branch `feature/phase-d`).** CapacityOps now gates Flagger Blue/Green releases: in enforce mode a release that does not fit the namespace quota, or that would share persistent storage unsafely, is held before Green is scaled up, and it proceeds automatically when capacity returns. This was verified on Kind with real Flagger in GitHub Actions. Admission enforcement and the Helm chart are **not implemented yet**, reservations are logical (they hold no Kubernetes quota), and a revision pushed mid-rollout that does not fit cannot be stopped. So CapacityOps protects only releases that go through the Flagger gate. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works and what has been tested.
 
 CapacityOps is a lightweight Kubernetes operator that stops progressive-delivery rollouts from **starting** when the namespace `ResourceQuota` cannot hold them. It also protects the capacity that existing production workloads need to scale out.
 
@@ -26,7 +26,7 @@ Flagger 1.45.0 Blue/Green **without** CapacityOps, on Kind ([full results and ev
 
 A refusing `confirm-rollout` webhook held Green at zero for 240s with no rollback, and the rollout succeeded once approved. That is the hook CapacityOps will use. After-CapacityOps results do not exist yet.
 
-## How it works (design; only the calculation is implemented)
+## How it works
 
 ```mermaid
 sequenceDiagram
@@ -49,7 +49,8 @@ sequenceDiagram
 - Two CRDs: `CapacityPolicy` (cluster-scoped: namespace selector, audit/enforce mode, which resources to check, production HPA protection, whether promotion is reserved, concurrency, TTLs) and `ReleaseRequest` (namespaced: one per release revision, immutable after creation).
 - The engine charges pods exactly as quota admission does (sidecars, init containers, RuntimeClass overhead, LimitRange defaults, ephemeral storage, extended resources), evaluates every overlapping quota on its own, and checks every rollout stage: Green, promotion, rollback and cleanup. Anything it cannot model makes the answer `Unknown` or `Unsupported`, never `Fits`.
 - An approval means *quota admission would accept the pods*, not that the pods will be scheduled on a node.
-- Works without Flagger: submit a `ReleaseRequest` directly and wait for it to be `Approved`.
+- Works without Flagger: submit a `ReleaseRequest` directly and wait for it to be `Approved`. With Flagger, the gate creates the request itself.
+- Storage preflight: a release whose pods would share a writable `ReadWriteOnce`, `ReadWriteOncePod` or `ReadWriteMany` volume with running pods (StatefulSet pods included) is queued in enforce mode and reported in audit mode. Storage that cannot be identified is `Unknown`, never safe.
 - Audit mode (the default) only reports and needs no gate webhook, so it can never hold a rollout. Enforce mode queues releases.
 
 The full design, calculation formulas and decisions are in [docs/architecture.md](docs/architecture.md).
@@ -61,11 +62,13 @@ The full design, calculation formulas and decisions are in [docs/architecture.md
 | CRD schemas, defaults, validation, printer columns | ✅ implemented and envtest-tested |
 | Capacity engine: per-pod charge, rollout stages, HPA protection modes, overlapping and scoped quotas, structured decisions, release identity | ✅ implemented (Phase B); unit-tested and compared with real quota admission in envtest |
 | Reservation ledger (compare-and-swap in `CapacityPolicy.status`), FIFO queue, expiry, revocation, crash recovery, controller for direct ReleaseRequests | ✅ implemented (Phase C); tested in envtest, including concurrent deciders and two running managers. Reservations are logical and do not hold quota |
-| Flagger gate and rollout lifecycle | 🛠 planned (Phase D) |
+| Flagger gate (`confirm-rollout`, `confirm-promotion`, `rollback`) and Canary lifecycle: claim, completion, rollback, promoted-pod attribution | ✅ implemented (Phase D); tested in envtest with the Flagger v1.45.0 Canary CRD and on Kind with real Flagger in GitHub Actions |
+| Storage preflight: shared RWO/RWOP/RWX volumes between a release and running pods, by volume identity | ✅ implemented (Phase D), read-only, API-level only (no driver behaviour, no application data compatibility) |
 | Admission enforcement, HA, Helm chart, multi-arch image | 🛠 planned (Phase E) |
 | Metrics and the T01–T25 regression suite | 🛠 planned (Phase F) |
 | Kind lab and measurements of Flagger **without** CapacityOps | ✅ implemented and run (Phase 1) |
-| Experiments **with** CapacityOps, GKE validation | 🛠 planned (Phases D–G) |
+| Experiments B and C **with** CapacityOps (Kind, GitHub Actions) | ✅ run in Phase D (see PROJECT_STATUS) |
+| GKE validation | 🛠 planned (Phase G) |
 
 ## CapacityPolicy example
 
@@ -118,10 +121,46 @@ A request is authorized only while the policy's ledger holds a valid entry for i
 
 `NextScaleUp` protects the HPA's next scale-up step, computed from its real `behavior`. It is limited protection: it does not guarantee that production can grow to `maxReplicas` during a rollout. Use `Percentage`, `FixedReplicas` or `MaxReplicas` for more.
 
+## Flagger Canary with the CapacityOps gate (enforce mode)
+
+The gate is served only inside the cluster, by the `capacityops-gate` ClusterIP Service. Add three webhooks to a Blue/Green Canary whose namespace is governed by an `enforce` policy:
+
+```yaml
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata: {name: podinfo, namespace: shop}
+spec:
+  provider: kubernetes
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
+  service: {port: 9898}
+  analysis:
+    interval: 10s
+    threshold: 2
+    iterations: 6
+    webhooks:
+      - {name: capacity-gate, type: confirm-rollout, url: http://capacityops-gate.capacityops-system/gate/confirm-rollout}
+      - {name: capacity-promotion, type: confirm-promotion, url: http://capacityops-gate.capacityops-system/gate/confirm-promotion}
+      - {name: capacity-abort, type: rollback, url: http://capacityops-gate.capacityops-system/gate/rollback}
+```
+
+- `confirm-rollout` answers 200 only when the ledger holds a reservation for the target's live revision; otherwise Flagger stays `Waiting` and asks again every interval.
+- `confirm-promotion` holds the promotion if it no longer fits, without touching production.
+- `rollback` aborts a revision pushed mid-rollout that CapacityOps refuses, once Flagger reaches the hook (only after that revision's Green is ready; see the requirements below). If CapacityOps is down, it never aborts.
+
+Why a release waits:
+
+```bash
+kubectl get releaserequests -n shop -o wide
+kubectl describe releaserequest -n shop <name>
+```
+
+Break-glass: remove the three webhooks from the Canary; Flagger then runs without CapacityOps.
+
 ## Requirements for managed workloads (from Phase 1)
 
 - Omit `spec.replicas` from the Canary target manifest. Re-applying it creates Green pods without asking the gate.
-- A revision pushed while a rollout is `Progressing` is not gated again by Flagger.
+- A revision pushed while a rollout is `Progressing` is not gated again by Flagger. CapacityOps can abort it through the `rollback` hook only if its Green becomes ready; one that does not fit the quota stalls until the Deployment's progress deadline.
+- Set a short `spec.progressDeadlineSeconds` (for example 60–120) on the target Deployment, so that Flagger fails a stuck Green quickly instead of after the default 600 s.
 
 ## Reproduce the experiments
 
