@@ -252,6 +252,20 @@ EOF"
 
 # --- ha: E12 E13, endpoint failover, API outage, rolling upgrade -----------
 leader() { k -n "$OPERATOR_NS" get lease "$LEASE" -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1; }
+# ledger_owners lists the ReleaseRequests (ns/name) that hold an entry in a policy's ledger.
+ledger_owners() { k get capacitypolicy "$1" -o jsonpath='{range .status.reservations[*]}{.request.namespace}/{.request.name}{"\n"}{end}'; }
+# reservations_survived: every owner listed in $2 still holds its entry in policy $1,
+# or its request has Completed (a legitimate release); and no owner holds two entries.
+reservations_survived() {
+  local now owner
+  now="$(ledger_owners "$1")"
+  [ -z "$(sort <<<"$now" | uniq -d)" ] || return 1
+  while read -r owner; do
+    [ -n "$owner" ] || continue
+    grep -qx "$owner" <<<"$now" && continue
+    [ "$(k -n "${owner%%/*}" get releaserequest "${owner#*/}" -o jsonpath='{.status.phase}')" = Completed ] || return 1
+  done <"$2"
+}
 operator_pods() { k -n "$OPERATOR_NS" get pods -l app.kubernetes.io/name=capacityops -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'; }
 ha_policy() {
   k apply -f - <<EOF
@@ -293,12 +307,15 @@ ha() {
   check E13.5 "E13: no quota-rejected pod creation" no_events ha FailedCreate
 
   # E12: kill the leader while two reservations are active.
-  local old; old="$(leader)"; log "leader is $old"
+  ledger_owners e2e-ha >"$EVIDENCE/e12-owners-before.txt"
+  local old; old="$(leader)"; log "leader is $old; ledger owners: $(tr '\n' ' ' <"$EVIDENCE/e12-owners-before.txt")"
   k -n "$OPERATOR_NS" delete pod "$old" --wait=false
   wait_for 120 bash -c "l=\$(kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $OPERATOR_NS get lease $LEASE -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1); [ -n \"\$l\" ] && [ \"\$l\" != '$old' ]"
   log "new leader is $(leader)"
   check E12.1 "E12: a new leader takes over after the leader pod is killed" bash -c "[ \"\$(kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $OPERATOR_NS get lease $LEASE -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1)\" != '$old' ]"
-  check E12.2 "E12: the two reservations survive the leader change" reservations_are e2e-ha 2
+  ledger_owners e2e-ha >"$EVIDENCE/e12-owners-after.txt"
+  check E12.2 "E12: the reservations held before the leader change survive it (or their release completed); none duplicated" \
+    reservations_survived e2e-ha "$EVIDENCE/e12-owners-before.txt"
   # Non-leader failure: the gate Service keeps answering through the other replica.
   local other; other="$(operator_pods | grep -v "$(leader)" | head -1)"
   [ -n "$other" ] && k -n "$OPERATOR_NS" delete pod "$other" --wait=false
@@ -352,7 +369,7 @@ helm_lifecycle() {
   start_app $ns $app_name
   h -n "$OPERATOR_NS" get manifest capacityops >"$EVIDENCE/helm-manifest.yaml"
   check E23.1 "E23: fresh install deployed" helm_status_is deployed
-  check E23.2 "E23: three admission policies installed" test "$(vap_count)" = 3
+  check E23.2 "E23: four admission policies installed (revision-lock, require-gate, status-integrity, breakglass)" test "$(vap_count)" = 4
   check E23.3 "E23: CRDs carry helm.sh/resource-policy: keep" bash -c "kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' get crd releaserequests.capacity.capacityops.io -o jsonpath='{.metadata.annotations.helm\\.sh/resource-policy}' | grep -qx keep"
   check E23.4 "E23: the operator runs as non-root with a read-only root file system" bash -c "kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $OPERATOR_NS get deploy $OPERATOR_DEPLOY -o jsonpath='{.spec.template.spec.securityContext.runAsNonRoot} {.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}' | grep -qx 'true true'"
   release $ns $app_name v2
