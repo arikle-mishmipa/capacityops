@@ -1,8 +1,8 @@
 # CapacityOps project status
 
-Last updated: 2026-12-13 · Current phase: **Phases A, B and C complete (local commits, not pushed); Phase D awaits approval**
+Last updated: 2026-12-13 · Current phase: **Phase D complete on branch `feature/phase-d` (pushed, not merged); Phase E awaits approval**
 
-CapacityOps does **not** yet protect production. It has a verified capacity engine, an authoritative reservation ledger and a release controller for directly submitted ReleaseRequests. It has no Flagger gate and no admission enforcement, and its reservations are logical: they hold no Kubernetes quota (see the roadmap).
+CapacityOps protects **Flagger-managed Blue/Green releases** in enforce mode. A release that does not fit, or that would share persistent storage unsafely, is held before Green is scaled up, and a promotion that no longer fits is held. This was verified on Kind with real Flagger. It does **not** protect anything outside that path: it has no admission enforcement yet, its reservations are logical and hold no Kubernetes quota, and a mid-rollout revision that does not fit cannot be stopped (D36). See the Phase D limitations.
 
 ## Roadmap
 
@@ -15,10 +15,298 @@ After Phase 1, the [architecture review](docs/reviews/architecture-review-2026-1
 | A | Architecture review, test-safety fixes, decisions recorded | ✅ Complete |
 | B (2) | CRD contract corrections + pure capacity engine, checked against envtest admission | ✅ Complete |
 | C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ✅ Complete |
-| D (3) | Flagger lifecycle; spikes on Flagger recovery paths and placeholder pods (Kind in CI) | ⏳ |
+| D (3) | Flagger gate and lifecycle, storage preflight (Kind in CI) | ✅ Complete (branch `feature/phase-d`) |
 | E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ⏳ |
 | F (6) | Observability, all of T01–T25 automated, Experiments B/C | ⏳ |
 | G (7–8) | Integration lab, GKE (approval and cost first), publication | ⏳ |
+
+## Phase D: what was done
+
+**What CapacityOps can and cannot do after Phase D.**
+
+It can:
+- act as Flagger's `confirm-rollout`, `confirm-promotion` and `rollback` webhook, answering only from the authoritative ledger;
+- hold a Blue/Green release that does not fit, with Green at zero replicas and the reason visible on the ReleaseRequest, and let it through automatically when capacity returns;
+- follow the Canary to completion or rollback and release the reservation only after Green's pods are gone;
+- hold a promotion that no longer fits, and abort a revision pushed mid-rollout that does not fit (enforce mode), without touching production;
+- refuse a release whose pods would share persistent storage unsafely with running pods (storage preflight, API level).
+
+It does **not**:
+- enforce anything at admission (Phase E): Deployments without the Flagger webhooks, manual scaling and unmanaged pods bypass it;
+- hold real quota: reservations are logical;
+- protect the gate endpoint with a NetworkPolicy or TLS yet (Phase E, R23);
+- understand application data, or verify what a storage driver actually allows.
+
+### API (`api/v1alpha1`, regenerated)
+- `ReleaseRequest.status.storage`: decision (`NotApplicable`, `Safe`, `Conflict`, `Unknown`, `Unsupported`), reason code, message, digest, up to 16 volumes and 16 issues. Printer column `Storage` (wide).
+- New decision `Unsafe`, condition `StorageSafe`, reason codes `CanarySucceeded`, `CanaryFailed`, `CanaryNotFound`, `FlaggerNotInstalled`, `PromotionHeld`, `StorageConflict`, `RevisionNotAuthorized`, and the storage codes `SharedWritableVolume`, `ExclusiveVolumeConflict`, `PotentialMultiAttachConflict`, `UnknownStorageIdentity`, `UnsupportedStorageConfiguration`, `StorageCompatibilityUnknown`.
+- Ledger entries: evidence gains `storageDecision` and `storageDigest`; entries gain `attributablePromotedPods`.
+
+### Code
+- **`internal/integrations/flagger`** (new): the gate HTTP server (own port 8090, ClusterIP Service `capacityops-gate`, body, time and concurrency limits), the Canary reader with discovery, and deterministic ReleaseRequest creation (architecture §3.1).
+- **`internal/storage`** (new, pure): volume identity, per-stage users and the access-mode rules (architecture §5.10).
+- **`internal/reservation`**: `LoadStorage` (uncached PVC, PV, StorageClass and pod reads); promoted-pod attribution in the snapshot; `RefreshOutstanding` offsets attributed promoted pods.
+- **`internal/controller`**: `Gate` and `NamespaceMode` for the HTTP adapter (`releaserequest_gate.go`); Canary lifecycle and the storage verdict (`releaserequest_preflight.go`); the decision combines capacity and storage; a PVC watch.
+- **`cmd/main.go`**: the gate server on every replica, flags `--gate-bind-address` and `--gate-max-in-flight`, readiness check `gate`.
+- **RBAC** (generated): added `releaserequests` create; PVC, PV and StorageClass read; Flagger `canaries` get. Still no write on any workload, PVC, PV, StorageClass or VolumeAttachment (C25 verifies).
+- **CI**: `.github/workflows/kind-e2e.yml` with `tests/kind/` scenarios: GitHub-hosted runner only, one job at a time (`concurrency: kind-e2e`), 30-minute timeout, read-only token, evidence uploaded as an artifact.
+
+### Defects found and fixed during Phase D
+1. **C25 expected the operator to be unable to create ReleaseRequests.** The gate needs that permission (D29); the test now expects it and still checks that request specs and status cannot be forged by release authors.
+2. **S10 expectation.** After a storage change revokes an approval, the next reconcile re-queues the request with the storage reason (`SharedWritableVolume`). The test now asserts that final reason plus the `ApprovalRevoked` event, the same pattern as C13.
+3. **S11 design.** With shared writable storage, Blue/Green always conflicts at promotion (R27), so the terminating-pod case was rebuilt around read-only sharing of an RWX volume.
+4. **Lint** found 11 issues in new code (complexity of the storage evaluator, preallocation, unused parameters, formatting, a repeated constant). All were fixed in the code; no rule was relaxed.
+5. **AT12b, found on Kind (run 3): a promoted release was reported as `Superseded`.** v5 was pushed seconds after v4 succeeded. The identity check ran before the Canary completion check, so v4's request became `Superseded` although Flagger had promoted it. Accounting was correct (both outcomes release only through `ReleaseSafe`), but the reported outcome was wrong. The fix: when CapacityOps sees the Canary `Promoting` or `Finalising` while this revision is live, it sets the new `Promoted` condition; a later revision then ends the request as `Completed` (or `Failed` if Flagger failed the promotion). Envtest spec AT12b reproduces the sequence; Kind check K05.6 confirms it.
+6. **Kind finding, not a code defect: the `rollback` hook cannot stop a mid-rollout revision that does not fit (D36, R30).** See "Mid-rollout revisions" below.
+7. **Kind test-script defects** (runs 1 and 2): the zero reservation count is omitted from status; a timed-out wait aborted the script; waits evaluated their condition only once. All fixed; the operator was not involved.
+
+### Mid-rollout revisions: what Kind showed (D36)
+The Phase 1 plan (D11, R5) assumed that the `rollback` hook could abort any mid-rollout revision CapacityOps refuses. On a real cluster this holds only in part:
+- **A revision that fits capacity but is refused** (K06b: it adds a writable mount of a claim an unmanaged pod already writes). Green becomes ready, Flagger calls the hook, CapacityOps answers 200 with `SharedWritableVolume`, and Flagger aborts within one interval (19 s from the push). The primary is untouched.
+- **A revision that does not fit the quota** (K06a: 1 CPU per pod). The target Deployment starts rolling by itself (E7); one pod is created and the rest are refused by quota (`FailedCreate`). Flagger returns early at its canary readiness check every interval and **never calls the hook**: zero rollback calls reached CapacityOps in the 70 s window. Flagger failed the rollout only when the Deployment reported `ProgressDeadlineExceeded` (60 s deadline in the test; the Kubernetes default is 600 s). Green was then scaled to 0, the superseded v6 reservation stayed counted while its pods ran and was released afterwards, and the primary was untouched.
+- This matches the Flagger v1.45.0 source (`pkg/controller/scheduler.go` lines 354–378, `pkg/canary/deployment_ready.go`).
+- Consequence: without write access (which the operator must not have), CapacityOps cannot stop that partial Green. It reports it, and managed targets must set a short `spec.progressDeadlineSeconds`. Refusing the template change at admission is Phase E work.
+
+## Phase D test results (executed 2026-12-13)
+
+Local runs used envtest only (`USE_EXISTING_CLUSTER=false KUBECONFIG=/dev/null`, macOS arm64, k8s 1.37.0 binaries). No local Docker, Kind or existing cluster was used. Kind ran only in GitHub Actions on GitHub-hosted runners, as approved.
+
+| Test | Command | Result |
+|---|---|---|
+| Whole envtest suite (CRD validation, 32 admission parity cases, 38 Phase C specs, 15 Phase D specs, isolation checks) | `go test -v ./internal/...` | **PASS, 127 of 127 specs** |
+| Phase D specs only, race detector, repeated | 5 × `go test -race -v ./internal/controller/ -ginkgo.focus "Phase D"` (random seeds) | **PASS 5/5** (15 specs each), 0 data races; also 5/5 before the AT12b fix |
+| Storage engine unit tests | `go test -v ./internal/storage/` | PASS (35 runs including subtests) |
+| Gate unit tests | `go test -v ./internal/integrations/flagger/` | PASS (11 runs) |
+| Engine and ledger unit tests | `go test ./internal/capacity/ ./internal/reservation/` | PASS |
+| Lab guard | `make test` → `test-lab` | PASS, 57 checks |
+| Full suite | `make test` | PASS |
+| Race detector, whole suite | `make test-race` | PASS, no races |
+| Lint | `make lint` | PASS, 0 issues; no rule relaxed |
+| Build | `make build` | PASS |
+| Manifests | `make manifests generate`; `bin/kustomize build config/default` | PASS; renders the `capacityops-gate` ClusterIP Service (80 → `gate`/8090) |
+| CI on `feature/phase-d` | GitHub Actions Tests and Lint | PASS on every push (Tests and Lint), including the final commit `87e1c91` (runs 49127855908, 49127855943) |
+| Kind scenarios | GitHub Actions `Kind e2e` (one job, 30-minute limit, GitHub-hosted) | **PASS, 44 of 44 checks** on the final commit (run 49127855968, 15 min, scenarios 677 s); history below |
+
+**Coverage** (all `internal` tests counted together, `-coverpkg=./internal/...`): `internal/capacity` 97.0%, `internal/controller` 83.4%, `internal/integrations/flagger` 78.0%, `internal/reservation` 82.9%, `internal/storage` 86.0%, **total 87.6%**. From each package's own tests (`make test`): capacity 96.3%, controller 83.7%, flagger 45.7%, reservation 15.9%, storage 84.6%; the flagger and reservation code is exercised mostly by the controller's envtest specs. `cmd` and `api` have no tests.
+
+### Phase D envtest specs (real kube-apiserver, Flagger v1.45.0 Canary CRD)
+
+| Spec | What it checks | Result |
+|---|---|---|
+| AT19 | without the Canary CRD: direct requests work; Flagger requests wait (`FlaggerNotInstalled`); the gate answers 503 | PASS |
+| AT12, R18 | gated approval, claim at `Progressing` before any Green pod, promoted primary pods offset the reservation, `Completed`/`CanarySucceeded`, entry released | PASS |
+| AT12b | a revision pushed right after the promotion: the promoted request stays `Completed` | PASS (added after Kind run 3) |
+| AT13 | failed rollout: `Failed`/`CanaryFailed`; reservation held until Green's pods are gone (E10) | PASS |
+| AT16, D11 | a mid-rollout revision supersedes the old request; the rollback hook answers 200 for an unauthorized revision in enforce mode and 409 in audit mode; production untouched | PASS (handler logic; on a real cluster Flagger reaches the hook only once Green is ready, D36) |
+| E14b, T14, T15 | `confirm-promotion` holds a promotion that no longer fits, keeps the reservation, resumes when capacity returns | PASS |
+| AT10, T25 | 12 concurrent gate calls through two handlers (two operator replicas) | PASS: one request, one reservation |
+| crash recovery | a lost HTTP answer, and a crash after the request is created, are answered again without a duplicate | PASS |
+| authorization boundary | a request pre-created under the gate's name with another spec is refused (403); an expired approval gets a new request (`-r2`) | PASS |
+| S02, S13 | capacity fits, but Blue and Green would write one RWO volume: gate holds, Green stays at 0, decision `Unsafe` | PASS |
+| S12 | audit mode reports the storage conflict (`StorageRisk` event) and lets the rollout through without a reservation | PASS |
+| S08, S06 | a StatefulSet pod's claim and another namespace's claim on the same CSI volume handle are found | PASS |
+| S09 | a missing claim makes storage `Unknown`; enforce mode holds | PASS |
+| S10 | a new writer of shared storage revokes an unclaimed approval (`ApprovalRevoked`) but only holds the promotion of a running rollout | PASS |
+| S11 | a terminating pod still writing the volume blocks read-only sharing until it is gone | PASS |
+
+C25 (RBAC, Phase C) was extended: the operator can create ReleaseRequests and read PVCs, PVs and StorageClasses, and is refused updating or deleting PVCs, creating PVs, StorageClasses or VolumeAttachments, and scaling or deleting StatefulSets and their pods. PASS.
+
+### Kind scenarios in GitHub Actions (real Flagger 1.45.0, real controllers and quota)
+
+The job builds the operator image, creates a dedicated one-node cluster `capacityops-test-e2e` (kindest/node v1.34.0, pinned digest) with its own kubeconfig, installs Flagger from the checksum-verified chart and CapacityOps from `config/default`, and runs `tests/kind/run.sh`. Evidence (snapshots of Canary, ReleaseRequests, Deployments, ReplicaSets, pods, quota, policies and events at each step, plus operator and Flagger logs) is uploaded as the `kind-e2e-evidence` artifact (kept 14 days).
+
+| Run | Commit | Result | Notes |
+|---|---|---|---|
+| 1 (49120760559) | `f473b27` | FAIL after 4 checks | test-script defect: zero reservation count omitted from status; the script aborted on a timed-out wait |
+| 2 (49121678935) | `3875d1a` | 33/37 PASS | K06 (mid-rollout revision) failed: Flagger never called the rollback hook (D36); waits evaluated once |
+| 3 (49124786217) | `5b358d5` | **43/43 PASS**, 14.5 min (scenarios 679 s) | K06 split into K06a/K06b; showed v4 reported `Superseded` after its promotion (AT12b) |
+| 4 (49127855968) | `87e1c91` | **44/44 PASS**, 15 min (scenarios 677 s) | final code: AT12b fix, check K05.6 added |
+
+Checks of the final run:
+
+| Check | What | Result |
+|---|---|---|
+| K01.1 | T01: gate creates one ReleaseRequest and approves v2 | PASS |
+| K01.2 | T01/AT12: Flagger promotes v2 (Canary Succeeded) | PASS |
+| K01.3 | T01: primary runs v2 | PASS |
+| K01.4 | AT12: ReleaseRequest Completed (CanarySucceeded) | PASS |
+| K01.5 | AT12/E10: reservation released after completion | PASS |
+| K01.6 | AT10: one ReleaseRequest for one revision despite repeated gate calls | PASS |
+| K02.1 | T02/AT2: v3 queued in enforce mode | PASS |
+| K02.2 | AT2: decision reason visible (InsufficientQuota) | PASS |
+| K02.3 | T04/Exp B: Green stays at 0 replicas | PASS |
+| K02.4 | T04/Exp B: no Green pod exists | PASS |
+| K02.5 | Exp B: no quota-rejected pod creation | PASS |
+| K02.6 | Exp B: Flagger reports it is waiting for approval | PASS |
+| K02.7 | Exp B: primary still serves v2 | PASS |
+| K03.1 | AT11/Exp C: queued v3 approved after the quota increase | PASS |
+| K03.2 | Exp C: Flagger promotes v3 | PASS |
+| K03.3 | Exp C/E10: reservation released after promotion | PASS |
+| K04.1 | T14/E14b: promotion held while the primary surge does not fit | PASS |
+| K04.2 | T14: primary not updated while held | PASS |
+| K04.3 | E14b: the reservation is kept while held | PASS |
+| K04.4 | T14: promotion proceeds after the quota is restored | PASS |
+| K05.1 | T11/AT13: Flagger rolls back the failing v5 | PASS |
+| K05.2 | AT13: primary still serves v4 | PASS |
+| K05.3 | AT13: ReleaseRequest Failed (CanaryFailed) | PASS |
+| K05.4 | AT13/E10: reservation released once Green is gone | PASS |
+| K05.5 | AT13: Green scaled to 0 | PASS |
+| K05.6 | AT12: v2, v3 and v4 all report Completed, although v5 followed v4 within seconds | PASS |
+| K06a.1 | T13: Flagger fails the stuck v7 after the Deployment progress deadline | PASS |
+| K06a.2 | D11: primary untouched (still v4) | PASS |
+| K06a.3 | T13: the target's own partial rollout hit quota (FailedCreate); the gate is not asked | PASS |
+| K06a.4 | T13: the v6 request is superseded by the mid-rollout revision | PASS |
+| K06a.5 | T13: Green scaled to 0 after the failure | PASS |
+| K06a.6 | E10: the v6 reservation is held while its pods run, then released | PASS |
+| K06b.1 | AT16: Flagger aborts v9 because the rollback hook answered 200 | PASS |
+| K06b.2 | D11: primary untouched (still v4) | PASS |
+| K06b.3 | AT16: the v9 request records the storage refusal | PASS |
+| K06b.4 | AT16: Green scaled to 0 after the abort | PASS |
+| K06b.5 | AT16: no reservation left behind | PASS |
+| K07.1 | S02/S13: release queued for shared writable RWO storage | PASS |
+| K07.2 | S13: decision Unsafe (capacity fits) | PASS |
+| K07.3 | S02: no Green pod mounts the claim | PASS |
+| K07.4 | S02: storage evidence names the claim | PASS |
+| K08.1 | S12: audit mode lets Flagger promote | PASS |
+| K08.2 | S12: the storage risk is reported as an Event | PASS |
+| K08.3 | S12: audit request records the storage conflict | PASS |
+
+### Traceability after Phase D
+
+"Controller" means envtest (real API server and admission, simulated controller-manager). "Kind" means the GitHub Actions scenarios with real Flagger, controllers and quota.
+
+| Original # | Requirement | Phase D evidence | Status |
+|---|---|---|---|
+| 1 | Sufficient quota | AT1/AT18; Kind K01 | **PASS (controller, Kind)** |
+| 2 | Insufficient CPU | AT2; Kind K02 | **PASS (controller, Kind)** |
+| 3 | Insufficient memory | C17 | PASS (controller) |
+| 4 | Pod count exhausted | AT4 | PASS (controller) |
+| 5 | No ResourceQuota | AT5; Kind storage namespaces have no quota (K07, K08) | PASS (controller, Kind) |
+| 6 | Multiple ResourceQuotas | C18 | PASS (controller) |
+| 7 | Green fits, HPA headroom does not | AT7/AT8 | PASS (controller); Kind has no metrics-server, NOT RUN on Kind |
+| 8 | Green fits, promotion does not | AT7/AT8; E14b; Kind K04 (promotion held, then resumed) | **PASS (controller, Kind)** |
+| 9 | Concurrent requests | C01, C02, T25; AT10 (12 concurrent gate calls) | PASS (controller) |
+| 10 | Duplicate webhook requests | AT10; Kind K01.6 (one request despite repeated gate calls) | **PASS (controller, Kind)** |
+| 11 | Quota increase | C10; Kind K03 (Experiment C) | **PASS (controller, Kind)** |
+| 12 | Successful rollout | AT12, AT12b; Kind K01, K03, K04, K05.6 | **PASS (controller, Kind)** |
+| 13 | Failed rollout and rollback | AT13; Kind K05 | **PASS (controller, Kind)** |
+| 14 | Restart recovery | C05, C06; Phase D crash-recovery spec | PASS (controller); operator restart not exercised on Kind |
+| 15 | Approval expiration | C08, C09; Phase D authorization spec (`-r2`) | PASS (controller) |
+| 16 | Superseded revision | C11; AT16; Kind K06a.4 | **PASS (controller, Kind)** |
+| 17 | Audit mode | C15; S12; Kind K08 | **PASS (controller, Kind)** |
+| 18 | Enforcement mode | AT1/AT18, C16; Kind K02, K07 | **PASS (controller, Kind)** |
+| 19 | Without Flagger | AT19 (gate and controller without the Canary CRD) | **PASS (controller)** |
+| 20 | Unmanaged workload after approval | C14 (detected, not prevented); Kind K06b (unmanaged writer of a claim detected by the storage preflight) | PASS, detection only |
+| 21 | Helm install and upgrade | — | NOT RUN (Phase E) |
+
+| T# | Phase D evidence | Status |
+|---|---|---|
+| T01 | Kind K01 | **PASS (Kind)** |
+| T02 | Kind K02; AT2 | **PASS (Kind, controller)** |
+| T03 | C17 | PASS (controller) |
+| T04 | Kind K02.3–K02.5: Green at 0 replicas, no Green pod, no `FailedCreate` while held | **PASS (Kind)** |
+| T05, T06 | AT7/AT8, C13 | PASS (controller); NOT RUN on Kind (no metrics-server) |
+| T07 | C01, C02, C21 | PASS (controller) |
+| T08 | C13, C14; Kind K04 (quota cut after approval holds the promotion) | PASS (controller, Kind) |
+| T09 | C06; crash-recovery spec | PASS (controller) |
+| T10 | C08, C09 | PASS (controller) |
+| T11 | AT13; Kind K05 | **PASS (controller, Kind)** |
+| T12 | AT13: the reservation stays until Green's pods are gone (E10) | PASS (controller); a failed *promotion* (primary deadline) was not reproduced on Kind |
+| T13 | Kind K06a, K06b; AT16 | **PARTIAL.** Aborted when the new revision's Green becomes ready (K06b). A new revision that does not fit stalls with a partial Green until the Deployment's progress deadline; the rollback hook is never called (K06a, D36, R30) |
+| T14 | Blue/Green rollback needs no new pods; Kind K06a rolled back while the quota was exhausted by the partial Green | PASS (Kind) |
+| T15 | C14; E14b/T15 spec | PASS (controller), detection only |
+| T16 | C18 | PASS (controller) |
+| T17 | capacity unit tests; S11 (terminating pod counted as a storage user) | unit and controller PASS; not on Kind |
+| T18 | — | NOT RUN (Phase E) |
+| T19 | design: no data-path dependency | NOT RUN (Phase E/F) |
+| T20 | C15; Kind K08 | **PASS (controller, Kind)** |
+| T21 | gate busy/unreachable answers 503 (unit `TestEndpoint`); Phase 1 E11 measured Flagger holding on an unreachable gate | partial (unit); admission webhook NOT RUN (Phase E) |
+| T22 | engine and parity (Phase B) | PASS at engine level |
+| T23 | — | NOT RUN (Phase G) |
+| T24 | — | NOT RUN (Phase E) |
+| T25 | T25; AT10 | **PASS (controller)** |
+
+| S# | Evidence | Status |
+|---|---|---|
+| S01 | unit; AT12 (`NotApplicable`); every Kind podinfo request shows storage `NotApplicable` | PASS (unit, controller, Kind) |
+| S02 | unit; envtest S02/S13; Kind K07 | **PASS (unit, controller, Kind)** |
+| S03 | unit (RWOP needed twice; one RWOP pod is fine) | PASS (unit); Kind's local-path provisioner has no RWOP, NOT RUN on Kind |
+| S04 | unit (shared writable RWX) | PASS (unit); no RWX provisioner on Kind, NOT RUN on Kind |
+| S05 | unit (independent claims and volumes) | PASS (unit) |
+| S06 | unit (different claims, same CSI handle, also across namespaces); envtest S08/S06 | PASS (unit, controller) |
+| S07 | unit (RWX and ROX read-only sharing); envtest S11 (passes once the writer is gone) | PASS (unit, controller) |
+| S08 | unit; envtest S08/S06 | PASS (unit, controller) |
+| S09 | unit (claim or PV missing); envtest S09 | PASS (unit, controller) |
+| S10 | unit (digest changes with storage facts); envtest S10 | PASS (unit, controller) |
+| S11 | unit; envtest S11 (deletion held by a finalizer: envtest pods never terminate on their own) | PASS (unit, controller) |
+| S12 | envtest S12; Kind K08 | **PASS (controller, Kind)** |
+| S13 | envtest S02/S13; Kind K07.2 | **PASS (controller, Kind)** |
+| S14 | unit (RWO and RWOP read by two pods) | PASS (unit) |
+
+**API-level versus driver behaviour.** The storage checks evaluate the Kubernetes objects only. Kind showed the difference: in the audit scenario (K08), the local-path driver let Blue and Green pods on the single node mount the same RWO volume, and the rollout succeeded. Kubernetes enforces RWO per node, not per pod. The preflight is deliberately stricter: it treats a second writer of an RWO volume as a conflict wherever the pods run.
+
+**Local resource impact.**
+- Free memory was sampled every 5 s with `memory_pressure` while the bulk of the Phase D tests ran (283 samples): 36% at the start, **33% at the lowest**, 34% at the end. The later runs (AT12b fix, final regression, repeated race runs) were not sampled continuously; a reading afterwards showed 33% free.
+- envtest used about 0.5–1 GB while running; no envtest process was left running.
+- No local Docker container or Kind cluster was started. No existing cluster, kubeconfig, Docker setting, other project or the stopped lab container was touched. No cloud resources.
+- GitHub Actions: four Kind runs, one at a time (`concurrency: kind-e2e`), each under 30 minutes, on GitHub-hosted runners, with a read-only token. Nothing was published to a registry.
+
+## Phase D known limitations
+- **Mid-rollout revisions that do not fit cannot be stopped (D36, R30).** Their partial Green holds quota until the target Deployment's progress deadline. Set a short `progressDeadlineSeconds`; Phase E admission can refuse the change.
+- **Still logical reservations and no admission control.** Deployments without the Flagger webhooks, `kubectl scale`, unmanaged pods and a Canary whose webhooks were removed bypass CapacityOps (R17). Detection only.
+- **Gate exposure (R23).** Plain HTTP on a ClusterIP Service; any in-cluster pod can call it until the Phase E NetworkPolicy. Callers cannot choose the revision or force an approval.
+- **`rollback` fails open (R24)** when CapacityOps is down, by design.
+- **Storage preflight** is API-level only (R28), costs one PVC list per namespace plus all PVs and StorageClasses per decision (R26), and blocks Blue/Green releases of workloads with shared writable claims (R27). It knows nothing about application data. StatefulSet pods are recognized as storage users; StatefulSet rollouts are not gated.
+- **Audit-mode Flagger requests stay `Approved`** (reason `AuditMode`) after the rollout ends; their outcome is not tracked, because they have no ledger entry (D26). Reporting only.
+- **`spec.revision` of gate-created requests is the first container's image**, a readable label only; revisions that change only configuration show the same label. The identity hash (`kubectl get rr -o wide`) tells them apart.
+- **A request queued by a mid-rollout refusal** (for example K06b's v9) stays `Queued` until `queueTimeout`, because Flagger does not call the gate again for that revision.
+- **HPA scenarios were not run on Kind** (no metrics-server in the CI job). HPA protection rests on envtest and engine tests.
+- **Promoted-pod attribution** relies on Flagger creating a new primary ReplicaSet per promotion (true for v1.45.0, R25).
+- Inherited from Phase C: R11 (mutating webhooks), R14 (`NextScaleUp` is one step), R15, R19–R22.
+
+## Storage protection backlog (separate future phase)
+Recorded in [architecture §11.6](docs/architecture.md#116-storage-protection-future-phase-recorded-by-the-phase-d-amendment): configurable application-managed compatibility policies, native StatefulSet rollout protection, storage admission enforcement, atomic storage reservations, VolumeAttachment lifecycle validation, CSI topology and zone restrictions, storage fencing, volume cloning and snapshot awareness, application-specific compatibility hooks, and GKE, EKS and OpenShift storage integration.
+
+## Architectural changes in Phase D
+- D29–D36 (architecture §9). The material ones:
+  - D29: the operator gains `create` on ReleaseRequests (the gate creates them).
+  - D33: the gate runs on every replica; correctness comes from the ledger CAS.
+  - D36: narrows D11. The rollback lever covers only mid-rollout revisions whose Green becomes ready.
+- The storage preflight is a separate pure package combined after the capacity check. It needed no ledger redesign and no write permission, so the scope-control stop condition of the storage amendment was not triggered.
+- No new CRD. Two CRDs remain.
+
+## Proposed Phase E plan (not started; needs approval)
+
+**Scope: admission guardrails, break-glass, HA, RBAC review, Helm and image CI.**
+- **Native admission first** (`ValidatingAdmissionPolicy`, D18):
+  - forbid `spec.replicas` in applied manifests of Flagger targets (R6);
+  - refuse direct scaling of managed targets;
+  - protect CapacityOps' own objects;
+  - evaluate refusing template changes of a target whose Canary is analysing (D36, R30). CEL cannot read the Canary, so this needs either a parameter object or a small validating webhook; measure before choosing.
+- **Break-glass**: a labelled namespace or object exclusion that admission policies honour, with an Event trail.
+- **Gate hardening**: chart NetworkPolicy allowing only the Flagger namespace; optional TLS (R23).
+- **HA**: two replicas, PodDisruptionBudget, leader election for reconcilers only (the gate already runs on every replica).
+- **Helm chart** `charts/capacityops`: CRDs, RBAC, gate Service, probes, resources, nodeSelector, tolerations, affinity, logging; CRD upgrade notes; install, upgrade and uninstall tested on Kind in GitHub Actions (AT21).
+- **Image CI**: multi-arch (amd64, arm64) build, vulnerability scan, publish to GHCR from Actions with least-privilege permissions.
+- **Tests**: T18, T19, T21, T24 and AT21 on Kind in GitHub Actions, with the same limits (one job, 30 minutes).
+
+**Entry criteria**
+- Phase D approved.
+- Decision on merging `feature/phase-d` into `main`.
+
+**Exit criteria**
+- AT21 PASS.
+- T18, T19, T21 and T24 have Kind evidence.
+- No Phase C or D regression.
+
+**Rollback**
+- Revert the Phase E commits. Admission policies can be removed independently; the operator keeps working without them.
+
+**Resources**
+- Local: envtest only, about 1 GB.
+- Kind runs only in GitHub Actions.
+
+**Recommended model:** Claude Opus.
 
 ## Phase C: what was done
 
@@ -209,47 +497,6 @@ No Kind cluster, no Docker container and no existing cluster was used. Every env
   - A stuck ledger finalizer needs manual removal (R21).
 - **envtest is not a cluster.** Pod creation is charged by the real quota admission plugin. Pod deletion, quota release, Deployment status, scheduling and termination are simulated by the tests. None of this is real-cluster evidence.
 - The race detector and repeated runs found no race or double booking. They do not prove distributed correctness; that rests on the protocol in architecture §6.4 and the API server's compare-and-swap.
-
-## Proposed Phase D plan (not started; needs approval)
-
-**Scope: Flagger integration and rollout lifecycle protection.**
-- **`internal/integrations/flagger`**:
-  - `confirm-rollout` and `confirm-promotion` handlers;
-  - each call creates or gets the ReleaseRequest for (Canary, computed revision), then answers from `reservation.Authorize` on fresh reads;
-  - 200 only when authorized, non-2xx otherwise;
-  - no long-held connections; idempotent for duplicate calls (AT10).
-- **Dynamic Canary discovery.** Without the Flagger CRD the adapter stays off and direct requests keep working (AT19).
-- **Canary lifecycle → ledger**:
-  - claim the entry when Flagger starts the rollout;
-  - map `Succeeded`, `Failed` and rollback to phases (AT12, AT13);
-  - attribute promoted primary pods, ending the double count (R18, D25);
-  - release only through `ReleaseSafe`, after Green is back to 0 and its pods are gone (E10).
-- **Promotion re-check** at `confirm-promotion` (R7, R14): hold when the promotion stage no longer fits (E14b).
-- **Mid-rollout revisions** (D11, R5): detect a new template during `Progressing` and abort through Flagger's `rollback` webhook in enforce mode. The primary is never touched.
-- Webhook server on its own port behind a ClusterIP Service. The NetworkPolicy and the chart are Phase E.
-
-**Tests**
-- envtest: handlers against a real API server, with the pinned Flagger Canary CRD installed from a vendored YAML; duplicate and concurrent gate calls; restart between ledger write and HTTP answer.
-- Kind in GitHub Actions (D19), with limits of one job, 30 minutes and one node: Experiments B and C (T01, T04, T11–T14).
-
-**Entry criteria**
-- Phase C approved.
-- Owner decision on pushing commits, since Kind CI needs the branch on GitHub.
-
-**Exit criteria**
-- AT10, AT12, AT13, AT16 and AT19 PASS.
-- T01, T04 and T11–T14 have Kind evidence from CI.
-- No Phase C regression.
-
-**Rollback**
-- Revert the Phase D commit.
-- Removing the webhooks from a Canary returns it to Flagger-only behaviour.
-
-**Resources**
-- Local: envtest only, about 1 GB.
-- Kind runs only in GitHub Actions.
-
-**Recommended model:** Claude Opus.
 
 ## Phase B: what was done
 
@@ -475,6 +722,7 @@ See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
 ## Architectural deviations from the brief
 - None in scope. The calculation and identity rules written in Phase 0 were wrong in places and are corrected (above).
 - Phase C refinements to the approved design, all within D12–D20: one-policy-per-namespace enforced by protocol (D21); an entry state model with `Reserved`/`Active`/`Releasing` (D22, replacing `Active`/`Releasing`); no finalizer on ReleaseRequests (D23); attributable pods (D25); a batched sweep (D28). The ledger stays in `CapacityPolicy.status` with two CRDs, as approved.
+- Phase D: the brief's "verify that CapacityOps prevents additional Green replica scale-up" holds for the initial gate (Experiment B, Kind K02). For a revision pushed **during** a rollout it holds only when the new Green becomes ready (D36): Flagger v1.45.0 does not call any webhook while the target is stuck rolling out, so a non-fitting mid-rollout revision creates a partial Green until the Deployment's progress deadline. This is a measured limit of the Flagger integration, not a design choice.
 
 ## Commits
 - `a63cd18` Phase 0: scaffold operator, CRD contract and architecture
@@ -483,14 +731,22 @@ See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
 - `d7d513b` docs: record Phase 1 CI results
 - `b36f5ad` Phase A: test-safety fixes, approved decisions, sanitized review (local, **not pushed**)
 - `d01dab6` Phase B: CRD contract corrections and pure capacity engine (local, **not pushed**)
-- `821eb6d` Phase C: reservation ledger, release controller and crash recovery (local, **not pushed**)
+- `821eb6d` Phase C: reservation ledger, release controller and crash recovery
+- `94bfcda` docs: record Phase C commit hash
+- Phase A–C commits (`b36f5ad`..`94bfcda`) were pushed to `main` on 2026-12-13 after a secrets and integrity check (`git fsck`, content scan); CI Tests and Lint passed on `main`.
+- Phase D, on branch `feature/phase-d` only (not merged):
+  - `f473b27` flagger: confirm-rollout gate, Canary lifecycle and storage preflight
+  - `3875d1a` tests/kind: treat a zero reservation count as 0; make waits non-fatal
+  - `5b358d5` tests/kind: measure mid-rollout revisions in both cases; fix static waits
+  - `87e1c91` controller: keep a promoted release Completed when a new revision follows
+  - plus the commit that records these results
 
 ## Rollback (non-destructive)
-Nothing from Phases A–C is pushed, and no cluster has these CRDs installed. Prefer methods that keep history:
-- **Undo Phase C, keep a record:** `git revert 821eb6d`. The ledger fields are additive status fields, so reverting needs no migration.
-- **Keep Phase C aside and continue from Phase B:** `git switch -c phase-c-attempt` (keeps the work on a branch), then `git switch main` and `git revert 821eb6d`. Alternatively, continue on a new branch from `d01dab6`: `git switch -c next d01dab6`.
-- **Inspect without changing anything:** `git worktree add ../capacityops-phase-b d01dab6`.
-- If an installation ever exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21, architecture §6.9).
+- **Phase D is only on `feature/phase-d`.** Not merging it leaves `main` at Phase C. Nothing to undo on `main`.
+- **Undo single Phase D commits on the branch, keeping history:** `git revert <hash>` (newest first). Do not force-push.
+- **Inspect Phase C without changing anything:** `git worktree add ../capacityops-phase-c 94bfcda`.
+- **On a cluster:** removing the three CapacityOps webhooks from a Canary returns it to Flagger-only behaviour. The ReleaseRequest fields added in Phase D are additive status fields, so no migration is needed.
+- If an installation exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21).
 
 ## Next phase
-Phase D: Flagger integration and rollout lifecycle protection (plan above). Not started; needs owner approval.
+Phase E: admission guardrails, break-glass, HA, Helm and image CI (plan above). Not started; needs owner approval, and a decision on merging `feature/phase-d` into `main`.
