@@ -19,7 +19,10 @@ EVIDENCE="${EVIDENCE:-$OUT_ROOT/evidence}"
 GATE="http://capacityops-gate.capacityops-system/gate"
 # shellcheck disable=SC2034 # used by run.sh
 OPERATOR_NS=capacityops-system
+# The Helm release and its Deployment (chart fullname).
+OPERATOR_DEPLOY=capacityops
 IMG="${IMG:-capacityops:e2e}"
+CHART="$REPO_DIR/charts/capacityops"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -64,6 +67,16 @@ wait_for() {
   done
   log "timeout after ${limit}s waiting for: $*"
 }
+
+# install_capacityops [helm args...]: install or upgrade the chart with the
+# e2e image (loaded into Kind, never pulled) and wait for the rollout.
+install_capacityops() {
+  h upgrade --install capacityops "$CHART" --namespace "$OPERATOR_NS" --create-namespace \
+    --set image.repository="${IMG%:*}" --set image.tag="${IMG##*:}" --set image.pullPolicy=Never \
+    --set logging.level=debug --wait --timeout 5m "$@"
+  k -n "$OPERATOR_NS" rollout status "deploy/$OPERATOR_DEPLOY" --timeout=180s
+}
+operator_logs() { k -n "$OPERATOR_NS" logs -l app.kubernetes.io/name=capacityops --tail=-1 --prefix --max-log-requests 10; }
 
 phase_is() { [[ "$(k -n "$1" get canary "$2" -o jsonpath='{.status.phase}' 2>/dev/null)" =~ ^($3)$ ]]; }
 replicas_of() { k -n "$1" get deploy "$2" -o jsonpath='{.spec.replicas}'; }

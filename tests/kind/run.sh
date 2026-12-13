@@ -20,10 +20,8 @@ setup() {
     --set meshProvider=kubernetes --set prometheus.install=false \
     --set image.tag="$FLAGGER_IMAGE_TAG" --wait --timeout 5m
 
-  log "deploy CapacityOps $IMG"
-  "$REPO_DIR/bin/kustomize" build "$REPO_DIR/config/default" |
-    sed "s#image: controller:latest#image: $IMG#" | k apply --server-side -f -
-  k -n "$OPERATOR_NS" rollout status deploy/capacityops-controller-manager --timeout=180s
+  log "install CapacityOps $IMG with the Helm chart (admission policies on)"
+  install_capacityops
 
   # Two policies, so one namespace set is enforced and the other audited.
   for mode in enforce audit; do
@@ -147,35 +145,105 @@ k05_failed() { # T11, AT13: analysis fails, Flagger rolls back, reservation rele
   snap $ns k05-done
 }
 
-k06_midflight_no_fit() { # T13, AT16, D11, R5: a revision that does not fit arrives mid-analysis.
+# patch_refused <ns> <deploy> <json-patch> <label>: true when the API server
+# refuses the patch with the CapacityOps revision lock message.
+patch_refused() {
+  local out
+  if out="$(k -n "$1" patch deploy "$2" --type=json -p "$3" 2>&1)"; then
+    log "$4: ADMITTED ($out)"; return 1
+  fi
+  echo "$out" >>"$EVIDENCE/$1/refusals.txt"
+  log "$4: refused: $out"
+  grep -q "CapacityOps revision lock" <<<"$out"
+}
+target_values() { # target_values <ns> <app>: the release markers of the non-primary pods
+  k -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.metadata.name} {.spec.containers[0].env[0].value}{"\n"}{end}' |
+    grep -v -- "-primary-" | cut -d' ' -f2 | sort -u
+}
+only_value_is() { [ "$(target_values "$1" "$2" | tr '\n' ' ')" = "$3 " ]; }
+
+k06_midflight_no_fit() { # E01, E05, E07, T13, AT16, D37: an incompatible revision during an active release.
   set_rev $ns $app_name v6
   wait_for 90 rr_phase_is $ns "Approved|Deploying"
   wait_for 120 phase_is $ns $app_name Progressing
-  # v7 asks for 1 CPU per pod: 2 Green pods (2000m) plus the primary (200m) exceed 2 CPU.
+  mkdir -p "$EVIDENCE/$ns"
+  # Phase D measured that a v7 asking 1 CPU per pod started a partial rollout
+  # that held quota until the progress deadline. The revision lock refuses it.
+  check E01.1 "E01/E07: kubectl patch to v7 (1 CPU per pod) refused by the revision lock" patch_refused $ns $app_name '[
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v7"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"1"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"1"}]' "v7 during the v6 analysis"
+  check E07.1 "E07: kubectl set env refused" bash -c "! kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $ns set env deploy/$app_name PODINFO_UI_MESSAGE=v7b"
+  check E07.2 "E07: kubectl rollout restart refused" bash -c "! kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $ns rollout restart deploy/$app_name"
+  check E07.3 "E07: kubectl delete of the target refused" bash -c "! kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $ns delete deploy/$app_name --wait=false"
+  check E08.1 "E08: pod-template annotation change refused" patch_refused $ns $app_name \
+    '[{"op":"add","path":"/spec/template/metadata/annotations","value":{"capacityops.io/bypass":"yes"}}]' "template annotation"
+  check E08.2 "E08: pod-template label change refused" patch_refused $ns $app_name \
+    '[{"op":"add","path":"/spec/template/metadata/labels/extra","value":"x"}]' "template label"
+  # Deployment metadata does not start pods; it is not guarded.
+  check E08.3 "E08: Deployment metadata annotation is allowed (starts no pods)" \
+    k -n $ns annotate deploy $app_name e2e.capacityops.io/note=metadata-only --overwrite
+  check E08.4 "E08/C25: a manufactured ReleaseRequest status is refused" bash -c "! kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n $ns patch releaserequest $(rr_named $ns) --subresource=status --type=merge -p '{\"status\":{\"phase\":\"Approved\"}}'"
+  snap $ns e01-refused
+  check E01.2 "E01: no FailedCreate (no partial rollout of v7)" no_events $ns "FailedCreate"
+  check E01.3 "E01: every Green pod runs the approved v6" only_value_is $ns $app_name v6
+  wait_for 300 phase_is $ns $app_name Succeeded
+  snap $ns e01-v6-done
+  check E05.1 "E05: Flagger promotes v6 while the target is locked" primary_is $ns $app_name v6
+  check E01.4 "E01: the v6 request is Completed (not superseded)" rr_phase_is $ns Completed
+  wait_for 120 reservations_are e2e-enforce 0
+  check E01.5 "E30: the lock and reservation end with the release" reservations_are e2e-enforce 0
+  # After the release the same incompatible change is admitted and evaluated
+  # normally: it does not fit (2 x 1 CPU + 200m > 2 CPU), so it is queued.
   k -n $ns patch deploy $app_name --type=json -p '[
     {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v7"},
     {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"1"},
     {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"1"}]'
-  log "release $ns/$app_name -> v7 (1 CPU per pod) during the v6 analysis"
-  # Measured, not assumed: Flagger halts at its canary readiness check while the
-  # target cannot finish rolling out, so it never reaches the rollback hook; it
-  # fails the rollout only when the Deployment's progress deadline (60 s) expires.
-  wait_for 240 phase_is $ns $app_name Failed
-  snap $ns k06a-failed
-  check K06a.1 "T13: Flagger fails the stuck v7 after the Deployment progress deadline" phase_is $ns $app_name Failed
-  check K06a.2 "D11: primary untouched (still v4)" primary_is $ns $app_name v4
-  check K06a.3 "T13: the target's own partial rollout hit quota (FailedCreate); the gate is not asked" events_have $ns "FailedCreate"
-  check K06a.4 "T13: the v6 request is superseded by the mid-rollout revision" rr_exists_with_phase $ns Superseded
-  wait_for 120 replicas_are $ns $app_name 0
-  check K06a.5 "T13: Green scaled to 0 after the failure" replicas_are $ns $app_name 0
+  log "release $ns/$app_name -> v7 (1 CPU per pod) after v6 ended"
+  wait_for 90 rr_phase_is $ns Queued
+  sleep 20
+  snap $ns e01-v7-queued
+  check E03.1 "E03: v7 is admitted after v6 ends and evaluated (Queued: does not fit)" rr_reason_is $ns InsufficientQuota
+  check E03.2 "E03: no Green pod for the queued v7" green_pods_are $ns $app_name 0
+  check E03.3 "E03: no FailedCreate" no_events $ns "FailedCreate"
+  # Restore a fitting v7 (a queued request holds no reservation, so no lock).
+  k -n $ns patch deploy $app_name --type=json -p '[
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v7"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"100m"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"100m"}]'
+  wait_for 300 phase_is $ns $app_name Succeeded
+  check E03.4 "E03: the corrected v7 reconciles and is promoted" primary_is $ns $app_name v7
   wait_for 120 reservations_are e2e-enforce 0
-  check K06a.6 "E10: the v6 reservation is held while its pods run, then released" reservations_are e2e-enforce 0
-  k -n "$OPERATOR_NS" logs deploy/capacityops-controller-manager --tail=-1 2>/dev/null |
-    grep '"hook": "rollback", "namespace": "e2e"' >"$EVIDENCE/e2e/k06a-rollback-calls.txt" || true
-  log "rollback hook calls for e2e so far: $(wc -l <"$EVIDENCE/e2e/k06a-rollback-calls.txt")"
 }
 
-k06_midflight_unsafe() { # AT16, D11: a mid-rollout revision fits CPU but is refused (storage); the rollback hook aborts it.
+k06_race() { # E01 race: template writes race the approval, the lock and Green creation.
+  local w="$EVIDENCE/$ns/race-writes.tsv"
+  : >"$w"
+  set_rev $ns $app_name v8
+  # 40 writes, one every 0.5 s, starting at once: some land before the
+  # reservation, the rest must be refused once the lock holds.
+  for i in $(seq 1 40); do
+    if k -n $ns set env deploy/$app_name "PODINFO_UI_MESSAGE=v8-r$i" >/dev/null 2>&1; then
+      printf '%s\tadmitted\tv8-r%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$i" >>"$w"
+    else
+      printf '%s\trefused\tv8-r%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$i" >>"$w"
+    fi
+    sleep 0.5
+  done
+  wait_for 300 phase_is $ns $app_name Succeeded
+  snap $ns e01-race
+  operator_logs >"$EVIDENCE/$ns/race-operator.log" 2>&1 || true
+  local last; last="$(awk -F'\t' '$2=="admitted"{v=$3} END{print v}' "$w")"
+  [ -n "$last" ] || last=v8
+  log "race: $(grep -c admitted "$w") admitted, $(grep -c refused "$w") refused, last admitted $last"
+  check E01.6 "E01 race: some writes were refused by the lock" grep -q refused "$w"
+  check E01.7 "E01 race: Flagger promoted exactly the last admitted revision" primary_is $ns $app_name "$last"
+  check E01.8 "E01 race: no write was admitted after the gate's first 200" \
+    python3 -I "$KIND_DIR/race_report.py" "$w" "$EVIDENCE/$ns/race-operator.log" $ns $app_name
+  wait_for 120 reservations_are e2e-enforce 0
+}
+
+k06_midflight_storage() { # E22, S10: a PVC added mid-rollout cannot bypass the storage preflight.
   k apply -f - <<YAML
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -195,27 +263,25 @@ spec:
   volumes: [{name: scratch, persistentVolumeClaim: {claimName: scratch}}]
 YAML
   k -n $ns wait pod/writer --for=condition=Ready --timeout=120s
-  k -n $ns patch deploy $app_name --type=json -p '[
-    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v8"},
-    {"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"100m"},
-    {"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"100m"}]'
-  log "release $ns/$app_name -> v8"
+  set_rev $ns $app_name v9
   wait_for 90 rr_phase_is $ns "Approved|Deploying"
   wait_for 120 phase_is $ns $app_name Progressing
+  check E22.1 "E22: adding a writable mount of a shared RWO claim mid-rollout is refused" patch_refused $ns $app_name '[
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v10"},
+    {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"scratch","persistentVolumeClaim":{"claimName":"scratch"}}]},
+    {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"scratch","mountPath":"/scratch"}]}]' "v10 with the shared claim during v9"
+  wait_for 300 phase_is $ns $app_name Succeeded
+  check E22.2 "E22: the validated v9 completes" primary_is $ns $app_name v9
+  wait_for 120 reservations_are e2e-enforce 0
+  # After v9 the same change is admitted and goes through the storage preflight.
   k -n $ns patch deploy $app_name --type=json -p '[
-    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v9"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"v10"},
     {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"scratch","persistentVolumeClaim":{"claimName":"scratch"}}]},
     {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"scratch","mountPath":"/scratch"}]}]'
-  log "release $ns/$app_name -> v9 (writes the claim the unmanaged writer uses) during the v8 analysis"
-  wait_for 180 phase_is $ns $app_name Failed
-  snap $ns k06b-aborted
-  check K06b.1 "AT16: Flagger aborts v9 because the rollback hook answered 200" events_have $ns "Rolling back .*manual webhook invoked"
-  check K06b.2 "D11: primary untouched (still v4)" primary_is $ns $app_name v4
-  check K06b.3 "AT16: the v9 request records the storage refusal" rr_reason_is $ns "SharedWritableVolume"
-  wait_for 120 replicas_are $ns $app_name 0
-  check K06b.4 "AT16: Green scaled to 0 after the abort" replicas_are $ns $app_name 0
-  wait_for 120 reservations_are e2e-enforce 0
-  check K06b.5 "AT16: no reservation left behind" reservations_are e2e-enforce 0
+  wait_for 90 rr_phase_is $ns Queued
+  snap $ns e22-queued
+  check E22.3 "E22/S10: v10 is revalidated and refused by the storage preflight" rr_reason_is $ns "SharedWritableVolume|ExclusiveVolumeConflict"
+  check E22.4 "E22: no Green pod mounts the claim" green_pods_are $ns $app_name 0
   k -n $ns delete pod writer --wait=false
 }
 
@@ -247,22 +313,31 @@ k07_storage_enforce() { # S02, S13: CPU fits, storage blocks the Blue/Green rele
 k08_storage_audit() { # S12: audit mode reports the conflict and does not interfere.
   storage_app e2e-audit
   set_rev e2e-audit db s2
+  wait_for 120 phase_is e2e-audit db Progressing
+  check E20.1 "E20: audit mode takes no revision lock (template change admitted mid-rollout)" \
+    k -n e2e-audit set env deploy/db E2E_PROBE=audit
+  check E20.2 "E20: audit mode creates no reservation" reservations_are e2e-audit 0
   wait_for 240 phase_is e2e-audit db Succeeded
   snap e2e-audit k08-done
-  check K08.1 "S12: audit mode lets Flagger promote" primary_is e2e-audit db s2
+  check K08.1 "S12/E20: audit mode lets Flagger promote" primary_is e2e-audit db s2
   check K08.2 "S12: the storage risk is reported as an Event" events_have e2e-audit "StorageRisk"
   check K08.3 "S12: audit request records the storage conflict" rr_storage_is e2e-audit Conflict
+  wait_for 120 rr_phase_is e2e-audit Completed
+  check E21.1 "E21: the promoted audit request ends Completed (not left Approved)" rr_phase_is e2e-audit Completed
+  check E21.2 "E21: the request for the revision replaced mid-rollout ends Superseded" rr_exists_with_phase e2e-audit Superseded
 }
 
 scenarios() {
   local t0=$SECONDS
-  k01_baseline; k02_blocked; k03_restored; k04_promotion_hold; k05_failed; k06_midflight_no_fit; k06_midflight_unsafe
+  k01_baseline; k02_blocked; k03_restored; k04_promotion_hold; k05_failed
+  k06_midflight_no_fit; k06_race; k06_midflight_storage
   k07_storage_enforce; k08_storage_audit
   log "scenarios took $((SECONDS - t0)) s"
 }
 
 collect() {
-  k -n "$OPERATOR_NS" logs deploy/capacityops-controller-manager --tail=-1 >"$EVIDENCE/capacityops.log" 2>&1 || true
+  operator_logs >"$EVIDENCE/capacityops.log" 2>&1 || true
+  k get validatingadmissionpolicies,validatingadmissionpolicybindings -o wide >"$EVIDENCE/admission.txt" 2>&1 || true
   k -n flagger-system logs deploy/flagger --tail=-1 >"$EVIDENCE/flagger.log" 2>&1 || true
   k get releaserequests -A -o wide >"$EVIDENCE/releaserequests.txt" 2>&1 || true
   k get nodes -o wide >"$EVIDENCE/nodes.txt" 2>&1 || true

@@ -1,18 +1,20 @@
 name: Kind e2e
 
-# Phase D Flagger scenarios on a throwaway Kind cluster (D19). Runs only on
-# GitHub-hosted runners, one job at a time, at most 30 minutes; it never
-# touches any other cluster. No cloud resources, no registry pushes.
+# Phase E: one multi-platform image build (scanned, with an SBOM), then the
+# Kind suites on throwaway clusters (D19). GitHub-hosted runners only, one
+# Kind job at a time (the jobs are chained and the workflow is serialized),
+# at most 30 minutes each. No cloud resources and no registry pushes: the
+# image travels between jobs as a workflow artifact.
 on:
   push:
-    branches: [feature/phase-d]
+    branches: [feature/phase-e]
     paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       suite:
-        description: Which Kind suites to run
+        description: Which Kind suite to run (the image is always built)
         type: choice
-        options: [all, gate, hpa]
+        options: [all, runtime, gate, hpa, security, ha, helm, flux]
         default: all
 
 permissions: {}
@@ -21,59 +23,138 @@ concurrency:
   group: kind-e2e
   cancel-in-progress: false
 
+env:
+  KIND_CLUSTER: capacityops-test-e2e
+  IMG: capacityops:e2e
+
 jobs:
-  flagger:
-    name: Flagger gate scenarios
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'gate' }}
+  image:
+    name: Multi-platform image, SBOM and vulnerability scan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
-    env:
-      KIND_VERSION: v0.30.0
-      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
-      KIND_CLUSTER: capacityops-test-e2e
-      IMG: capacityops:e2e
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Setup Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+      - name: Build linux/amd64 and linux/arm64 (OCI archive)
+        run: |
+          mkdir -p out
+          # Reproducible timestamps: the commit time, not the build time.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          docker buildx create --name multi --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false \
+            --build-arg SOURCE_DATE_EPOCH \
+            --output "type=oci,dest=out/capacityops.oci.tar,name=$IMG,rewrite-timestamp=true" .
+          python3 -I tests/ci/oci_digests.py out/capacityops.oci.tar | tee out/digests.txt
+
+      - name: Export one docker archive per platform (same config digest)
+        run: |
+          for arch in amd64 arm64; do
+            skopeo copy --override-os linux --override-arch "$arch" \
+              oci-archive:out/capacityops.oci.tar "docker-archive:out/capacityops-$arch.tar:$IMG"
+            want="$(python3 -I tests/ci/oci_digests.py out/capacityops.oci.tar "$arch")"
+            got="$(python3 -I tests/ci/oci_digests.py --docker-archive "out/capacityops-$arch.tar")"
+            echo "linux/$arch: archive $want, docker archive $got"
+            [ "$want" = "$got" ]
+          done
+
+      - name: Install syft and grype (pinned, checksum-verified)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/syft.tgz" https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz
+          echo "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  $RUNNER_TEMP/syft.tgz" | sha256sum -c -
+          curl -fsSLo "$RUNNER_TEMP/grype.tgz" https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz
+          echo "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538  $RUNNER_TEMP/grype.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/syft.tgz" -C "$RUNNER_TEMP/bin" syft
+          tar -xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP/bin" grype
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - name: SBOM (SPDX JSON, one per platform)
+        run: |
+          for arch in amd64 arm64; do
+            syft scan "docker-archive:out/capacityops-$arch.tar" -o "spdx-json=out/sbom-$arch.spdx.json"
+          done
+
+      - name: Vulnerability scan (fail on fixable High or Critical)
+        run: |
+          for arch in amd64 arm64; do
+            grype "sbom:out/sbom-$arch.spdx.json" -o table --file "out/grype-$arch.txt" || true
+            grype "sbom:out/sbom-$arch.spdx.json" --only-fixed --fail-on high -o table
+          done
+
+      - name: Upload the image, SBOMs and scan reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          go-version-file: go.mod
+          name: capacityops-image
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
 
-      - name: Install kind
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
-          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/kind" && sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+  runtime:
+    name: Image runtime on Kind (${{ matrix.arch }})
+    needs: image
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'runtime' }}
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Install the chart and check startup
+        run: tests/kind/runtime.sh ${{ matrix.arch }}
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-runtime-${{ matrix.arch }}-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
 
-      - name: Build the operator image
-        run: |
-          docker build -t "$IMG" .
-          make kustomize
-
-      - name: Create the dedicated Kind cluster
-        run: |
-          source lab/kind/versions.env
-          mkdir -p tests/kind/out
-          kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" \
-            --kubeconfig tests/kind/out/kubeconfig --wait 180s
-          kind load docker-image "$IMG" --name "$KIND_CLUSTER"
-
-      - name: Install Flagger and CapacityOps
+  gate:
+    name: Flagger gate and revision lock scenarios
+    needs: [image, runtime]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'gate') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install Flagger and CapacityOps (Helm chart)
         run: tests/kind/run.sh setup
-
       - name: Run the scenarios
         run: tests/kind/run.sh scenarios
-
       - name: Collect evidence
         if: always()
         run: tests/kind/run.sh collect || true
-
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -82,65 +163,32 @@ jobs:
           path: tests/kind/out/evidence
           retention-days: 14
           if-no-files-found: warn
-
       - name: Delete the Kind cluster
         if: always()
         run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
 
   hpa:
     name: Production HPA, Flagger alone vs with CapacityOps
-    # Runs after the gate job, never at the same time (one Kind job at a time).
-    needs: flagger
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'hpa') }}
+    needs: [image, gate]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'hpa') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
-    env:
-      KIND_VERSION: v0.30.0
-      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
-      KIND_CLUSTER: capacityops-test-e2e
-      IMG: capacityops:e2e
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-
-      - name: Setup Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
-        with:
-          go-version-file: go.mod
-
-      - name: Install kind
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
-          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/kind" && sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
-
-      - name: Build the operator image
-        run: |
-          docker build -t "$IMG" .
-          make kustomize
-
-      - name: Create the dedicated Kind cluster
-        run: |
-          source lab/kind/versions.env
-          mkdir -p tests/kind/out
-          kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" \
-            --kubeconfig tests/kind/out/kubeconfig --wait 180s
-          kind load docker-image "$IMG" --name "$KIND_CLUSTER"
-
-      - name: Install Flagger and CapacityOps
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install Flagger and CapacityOps (Helm chart)
         run: tests/kind/run.sh setup
-
       - name: Run the HPA experiment
         run: tests/kind/hpa.sh
-
       - name: Collect evidence
         if: always()
         run: tests/kind/run.sh collect || true
-
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -149,7 +197,150 @@ jobs:
           path: tests/kind/out/evidence
           retention-days: 14
           if-no-files-found: warn
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
 
+  security:
+    name: Gate security, break-glass and operator outage
+    needs: [image, hpa]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'security') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install Flagger and CapacityOps (Helm chart)
+        run: tests/kind/run.sh setup
+      - name: Run the scenarios
+        run: tests/kind/phase_e.sh security
+      - name: Collect evidence
+        if: always()
+        run: tests/kind/phase_e.sh collect || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-security-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
+
+  ha:
+    name: HA, API server outage and rolling upgrade
+    needs: [image, security]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'ha') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install Flagger and CapacityOps (Helm chart)
+        run: tests/kind/run.sh setup
+      - name: Run the scenarios
+        run: tests/kind/phase_e.sh ha
+      - name: Collect evidence
+        if: always()
+        run: tests/kind/phase_e.sh collect || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-ha-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
+
+  helm:
+    name: Helm lifecycle and repeated cycles
+    needs: [image, ha]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'helm') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install Flagger and CapacityOps (Helm chart)
+        run: tests/kind/run.sh setup
+      - name: Run the scenarios
+        run: tests/kind/phase_e.sh helm
+      - name: Collect evidence
+        if: always()
+        run: tests/kind/phase_e.sh collect || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-helm-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true
+
+  flux:
+    name: FluxCD delivery under the revision lock
+    needs: [image, helm]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'flux') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Kind cluster with the image
+        uses: ./.github/actions/kind-cluster
+      - name: Install the flux CLI (pinned, checksum-verified)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/flux.tgz" https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz
+          echo "967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285  $RUNNER_TEMP/flux.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/flux.tgz" -C "$RUNNER_TEMP" flux
+          sudo mv "$RUNNER_TEMP/flux" /usr/local/bin/flux
+          flux version --client
+      - name: Install Flagger and CapacityOps (Helm chart)
+        run: tests/kind/run.sh setup
+      - name: Install Flux (source and kustomize controllers only)
+        run: |
+          flux install --kubeconfig tests/kind/out/kubeconfig --context "kind-$KIND_CLUSTER" \
+            --components=source-controller,kustomize-controller --network-policy=false
+      - name: Run the scenarios
+        run: tests/kind/flux.sh
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-flux-evidence
+          path: tests/kind/out/evidence
+          retention-days: 14
+          if-no-files-found: warn
       - name: Delete the Kind cluster
         if: always()
         run: kind delete cluster --name "$KIND_CLUSTER" --kubeconfig tests/kind/out/kubeconfig || true

@@ -3,7 +3,8 @@
 --starved <samples.csv>: exit 0 if production was below its HPA's desired count for >= 20 s.
 --reached <samples.csv>: exit 0 if production reached the replicas its HPA
 asked for (max available >= max desired), else 1.
---summary <dir>: print a Markdown comparison of case A (hpa-a) and B (hpa-b).
+--summary <dir>: print a Markdown comparison of case A (hpa-a), B (hpa-b) and
+C (hpa-c: release approved and locked while production scales).
 """
 import csv
 import glob
@@ -74,7 +75,8 @@ def phases(rows):
 
 
 def summary(directory):
-    cases = {"A: Flagger alone": "hpa-a", "B: Flagger + CapacityOps": "hpa-b"}
+    cases = {"A: Flagger alone": "hpa-a", "B: Flagger + CapacityOps": "hpa-b",
+             "C: CapacityOps, release locked during load": "hpa-c"}
     data = {}
     for label, ns in cases.items():
         path = os.path.join(directory, ns + "-samples.csv")

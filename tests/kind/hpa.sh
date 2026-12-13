@@ -195,9 +195,41 @@ case_b() { # Flagger with CapacityOps (enforce)
   snap $ns hpa-b-done
 }
 
+case_c() { # E04: production HPA scales while the target is under the revision lock
+  local ns=hpa-c
+  hpa_app $ns 1
+  # Room for everything: production at its maximum (5 x 50m), Green and the
+  # promotion surge. The release is approved at once, so the lock is in force.
+  k -n $ns patch resourcequota compute --type=merge -p '{"spec":{"hard":{"requests.cpu":"1"}}}'
+  start_sampler $ns
+  set_rev $ns podinfo v2
+  wait_for 90 rr_phase_is $ns "Approved|Deploying"
+  wait_for 120 phase_is $ns podinfo Progressing
+  check HPA-C.1 "E04: the release is approved and reserved before the load" reservations_are e2e-enforce 1
+  load $ns &
+  local load_pid=$!
+  sleep 20
+  local out
+  if out="$(k -n $ns set env deploy/podinfo E2E_PROBE=during-load 2>&1)"; then log "unexpected: template change admitted"; fi
+  echo "$out" >"$EVIDENCE/hpa/$ns-lock.txt"
+  check HPA-C.2 "E04: the revision lock is in force during the load" grep -q "CapacityOps revision lock" "$EVIDENCE/hpa/$ns-lock.txt"
+  wait "$load_pid"
+  check HPA-C.3 "E04: production HPA scaled above its minimum and reached the replicas it asked for, under the lock" \
+    python3 -I "$KIND_DIR/hpa_report.py" --reached "$EVIDENCE/hpa/$ns-samples.csv"
+  check HPA-C.4 "E04: no FailedCreate event in the namespace" \
+    test "$(tail -1 "$EVIDENCE/hpa/$ns-samples.csv" | cut -d, -f11)" = 0
+  wait_for 300 phase_is $ns podinfo Succeeded
+  check HPA-C.5 "E04: Flagger promotes v2 after the load" phase_is $ns podinfo Succeeded
+  wait_for 120 reservations_are e2e-enforce 0
+  check HPA-C.6 "E04: reservation released" reservations_are e2e-enforce 0
+  stop_sampler $ns
+  snap $ns hpa-c-done
+}
+
 install_metrics
 case_a
 case_b
+case_c
 python3 -I "$KIND_DIR/hpa_report.py" --summary "$EVIDENCE/hpa" >"$EVIDENCE/hpa/summary.md" || true
 cat "$EVIDENCE/hpa/summary.md" || true
 echo "failed checks: $FAILED"
