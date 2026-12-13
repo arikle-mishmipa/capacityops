@@ -421,9 +421,16 @@ helm_lifecycle() {
   # Reinstall: the operator resumes from the ledger it left.
   install_capacityops
   check E25.7 "Reinstall: deployed and Ready" helm_status_is deployed
-  wait_for 300 phase_is $ns $app_name Succeeded
+  # The revision applied while CapacityOps was gone is unauthorized when it
+  # returns: Flagger either finishes it (if it promotes before reaching the
+  # rollback hook) or the hook aborts it (enforce mode). Either way nothing
+  # may stay reserved or locked.
+  wait_for 300 phase_is $ns $app_name 'Succeeded|Failed'
+  log "after reinstall the Canary ended $(k -n $ns get canary $app_name -o jsonpath='{.status.phase}')"
   wait_for 180 reservations_are e2e-enforce 0
-  check E25.8 "Reinstall: the release changed during the uninstall completes, ledger cleaned" reservations_are e2e-enforce 0
+  check E25.8 "Reinstall: the release changed during the uninstall ends (promoted or aborted), ledger cleaned" reservations_are e2e-enforce 0
+  check E25.9 "Reinstall: no lock is left on the target (server-side dry run through admission)" \
+    k -n $ns set env deploy/$app_name E2E_PROBE=after-reinstall --dry-run=server
   snap $ns e25-reinstalled
 
   # E30: repeated cycles leave no lock or reservation behind.

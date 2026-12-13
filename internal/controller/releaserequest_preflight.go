@@ -128,6 +128,32 @@ func (d *decision) isFlagger() bool {
 // claimed when Flagger starts, not only when pods are seen (§6.11).
 func (d *decision) canaryStarted() bool { return d.canary != nil && d.canary.Started() }
 
+// flaggerAbandoned reports that Flagger gave up this request's revision
+// before its rollout started: the Canary failed after the request was made.
+// Flagger does not call the gate for that revision again (only a new target
+// change starts a rollout), so waiting for it, or reserving for it, would
+// only hold capacity and the revision lock. A request made by the rollback
+// hook counts a failure in the same second (the hook's 200 is what made
+// Flagger fail). If Flagger does call again, the gate opens a new attempt.
+func (d *decision) flaggerAbandoned() (string, bool) {
+	if !d.isFlagger() || d.canary == nil || d.canaryStarted() {
+		return "", false
+	}
+	switch d.canary.Phase {
+	case flagger.PhaseFailed, flagger.PhaseTerminating, flagger.PhaseTerminated:
+	default:
+		return "", false
+	}
+	ended := d.canary.LastTransitionTime.Truncate(time.Second)
+	created := d.rr.CreationTimestamp.Truncate(time.Second)
+	byRollback := d.rr.Annotations[flagger.CreatedByAnnotation] == string(flagger.StageRollback)
+	if !ended.After(created) && (!byRollback || ended.Before(created)) {
+		return "", false
+	}
+	return "Flagger ended the rollout as " + d.canary.Phase + " before this revision started; " +
+		"it rolls this revision out again only after a new change to the target", true
+}
+
 // promotedPods counts the promoted production pods that offset the entry.
 func (d *decision) promotedPods() int32 {
 	if d.snap.Obs.Baseline == nil {

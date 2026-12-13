@@ -356,6 +356,11 @@ func (d *decision) holding(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 		return d.approvedWith(gov, e, capacityv1alpha1.PhaseDeploying, capacityv1alpha1.ReasonRolloutStarted,
 			"rollout started; the reservation no longer lapses by time")
 	}
+	if msg, ok := d.flaggerAbandoned(); ok {
+		// Unclaimed: no pod of the release exists, so ending it releases the entry.
+		d.p.event(evNormal, capacityv1alpha1.ReasonCanaryFailed, "%s", msg)
+		return d.finish(capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonCanaryFailed, msg)
+	}
 	if e.ExpiresAt != nil && !d.now.Before(e.ExpiresAt.Time) {
 		if err := d.phase(capacityv1alpha1.PhaseExpired, capacityv1alpha1.ReasonApprovalExpired,
 			"no pod of the release appeared before the approval expired"); err != nil {
@@ -461,6 +466,10 @@ func (d *decision) waiting(gov *capacityv1alpha1.CapacityPolicy) (reservation.Mu
 	}
 	if gov.Spec.Mode != capacityv1alpha1.ModeEnforce {
 		return d.audit()
+	}
+	if msg, ok := d.flaggerAbandoned(); ok {
+		d.p.event(evNormal, capacityv1alpha1.ReasonCanaryFailed, "%s", msg)
+		return d.finish(capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonCanaryFailed, msg)
 	}
 
 	if rr.Status.QueuedAt != nil && gov.Spec.QueueTimeout != nil &&

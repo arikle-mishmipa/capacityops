@@ -71,13 +71,16 @@ type Payload struct {
 }
 
 const (
-	maxBody         = 64 << 10
-	requestTimeout  = 8 * time.Second
-	maxAttempts     = 10
-	managedByLabel  = "app.kubernetes.io/managed-by"
-	sourceLabel     = "capacityops.io/source"
-	maxChecksumSize = 128
-	kindDeployment  = "Deployment"
+	maxBody        = 64 << 10
+	requestTimeout = 8 * time.Second
+	maxAttempts    = 10
+	managedByLabel = "app.kubernetes.io/managed-by"
+	sourceLabel    = "capacityops.io/source"
+	// CreatedByAnnotation names the gate hook whose call created a request.
+	// Only CapacityOps creates Flagger requests (status-integrity policy).
+	CreatedByAnnotation = "capacityops.io/created-by-hook"
+	maxChecksumSize     = 128
+	kindDeployment      = "Deployment"
 )
 
 // ErrNameTaken means a ReleaseRequest with the gate's deterministic name
@@ -202,7 +205,7 @@ func (h *Handler) Answer(ctx context.Context, stage Stage, pl Payload) Response 
 		}
 		return noAbort(http.StatusForbidden, "Unsupported: CapacityOps gates Deployment targets only, not "+canary.TargetKind)
 	}
-	rr, err := h.EnsureRelease(ctx, canary, pl.Checksum)
+	rr, err := h.EnsureRelease(ctx, canary, pl.Checksum, stage)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		switch {
@@ -258,7 +261,7 @@ func (h *Handler) Answer(ctx context.Context, stage Stage, pl Payload) Response 
 // by a later revert, Superseded, Expired, or Failed by a Flagger rollback) is
 // followed by a new one with an attempt suffix. A request cancelled by a user
 // or failed by CapacityOps (queue timeout) is kept, and the gate keeps holding.
-func (h *Handler) EnsureRelease(ctx context.Context, canary *Canary, checksum string) (*capacityv1alpha1.ReleaseRequest, error) {
+func (h *Handler) EnsureRelease(ctx context.Context, canary *Canary, checksum string, stage Stage) (*capacityv1alpha1.ReleaseRequest, error) {
 	ns := canary.Namespace
 	var target, primary appsv1.Deployment
 	if err := h.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: canary.TargetName}, &target); err != nil {
@@ -274,6 +277,9 @@ func (h *Handler) EnsureRelease(ctx context.Context, canary *Canary, checksum st
 		err := h.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &rr)
 		if apierrors.IsNotFound(err) {
 			rr = *newRelease(name, canary, &target, &primary, revision, checksum)
+			if stage != "" {
+				rr.Annotations = map[string]string{CreatedByAnnotation: string(stage)}
+			}
 			err = h.Writer.Create(ctx, &rr)
 			if err == nil {
 				h.Log.Info("ReleaseRequest created for canary", "namespace", ns, "canary", canary.Name, "releaseRequest", name,

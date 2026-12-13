@@ -687,7 +687,8 @@ var _ = Describe("Revision lock, status integrity and break-glass (Phase E)", Or
 		expectUnlocked(f.ns, "app")
 
 		By("after a later revision failed, rolling back to this revision is a new rollout and gets a new attempt")
-		f.setCanarySpecs(flagger.PhaseFailed, f.clk.Now().Add(5*time.Second), "h-v3", "h-v2")
+		// Flagger wrote this status before it calls the gate again.
+		f.setCanarySpecs(flagger.PhaseFailed, time.Now().Add(-2*time.Second), "h-v3", "h-v2")
 		expectStatus(f.call(f.h, flagger.StageRollout), http.StatusOK, "approved")
 		Expect(f.requests()).To(HaveLen(2))
 		Expect(f.ledger()).To(HaveLen(1))

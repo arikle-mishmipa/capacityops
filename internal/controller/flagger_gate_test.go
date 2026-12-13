@@ -237,6 +237,14 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			var p appsv1.Deployment
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(primary), &p)).To(Succeed())
 			Expect(p.Spec.Template.Spec.Containers[0].Resources.Requests.Cpu().String()).To(Equal("250m"), "production is never touched")
+			Expect(c.Annotations).To(HaveKeyWithValue(flagger.CreatedByAnnotation, string(flagger.StageRollback)))
+
+			By("Flagger fails the canary in the same second: c is abandoned, ends, and never reserves or locks")
+			f.setCanary(flagger.PhaseFailed, c.CreationTimestamp.Time)
+			gotC := f.settle(c)
+			Expect(gotC.Status.Phase).To(Equal(capacityv1alpha1.PhaseFailed))
+			Expect(gotC.Status.ReasonCode).To(Equal(capacityv1alpha1.ReasonCanaryFailed))
+			Expect(entryOf(gotC)).To(BeNil())
 
 			By("in audit mode the rollback hook never aborts")
 			Eventually(func() error {
@@ -297,7 +305,7 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			By("the operator crashes after creating the request, before deciding")
 			canary, err := flagger.GetCanary(ctx, f.c, f.ns, "app")
 			Expect(err).NotTo(HaveOccurred())
-			_, err = f.h.EnsureRelease(ctx, canary, "x")
+			_, err = f.h.EnsureRelease(ctx, canary, "x", flagger.StageRollout)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(f.ledger()).To(BeEmpty())
 
@@ -317,7 +325,7 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			})
 			canary, err := flagger.GetCanary(ctx, f.c, f.ns, "app")
 			Expect(err).NotTo(HaveOccurred())
-			made, err := f.h.EnsureRelease(ctx, canary, "")
+			made, err := f.h.EnsureRelease(ctx, canary, "", flagger.StageRollout)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Delete(ctx, made)).To(Succeed())
 			Eventually(func() []capacityv1alpha1.ReleaseRequest { return f.requests() }).Should(BeEmpty())
