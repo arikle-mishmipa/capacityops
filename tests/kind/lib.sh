@@ -184,3 +184,4 @@ set_rev() {
   log "release $1/$2 -> $3"
 }
 rr_exists_with_phase() { grep -qx "$2" <<<"$(k -n "$1" get releaserequests -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')"; }
+rr_phase_count_is() { [ "$(k -n "$1" get releaserequests -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' | grep -cx "$2")" = "$3" ]; }

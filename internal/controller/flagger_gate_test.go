@@ -133,6 +133,48 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			Expect(f.events.has(capacityv1alpha1.ReasonCanarySucceeded)).To(BeTrue())
 		})
 
+		It("AT12b: a revision pushed right after the promotion leaves the promoted request Completed, not Superseded (Kind run 3)", func() {
+			f, green, primary := flaggerApp("2", nil)
+			expectStatus(f.call(f.h, flagger.StageRollout), http.StatusOK, "approved")
+			rr := f.only()
+			f.setCanary(flagger.PhaseProgressing, f.clk.Now().Add(time.Second))
+			f.settleDeployment(green, 2)
+			greenPods := f.runPods(green, 2)
+			f.settle(rr)
+
+			By("Flagger promotes: CapacityOps records that it saw this revision promoted")
+			oldPrimary := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, oldPrimary, client.InNamespace(f.ns), client.MatchingLabels{"app": "app-primary"})).To(Succeed())
+			f.setCanary(flagger.PhasePromoting, f.clk.Now().Add(2*time.Second))
+			f.promote("app")
+			f.runPods(primary, 2)
+			rr = f.settle(rr)
+			Expect(conditionTrue(rr.Status.Conditions, capacityv1alpha1.ConditionPromoted)).To(BeTrue())
+
+			By("the canary succeeds and a new revision lands before the next reconcile")
+			f.setCanary(flagger.PhaseSucceeded, f.clk.Now().Add(3*time.Second))
+			f.setTemplate("app", func(t *corev1.PodTemplateSpec) {
+				t.Spec.Containers[0].Env = append(t.Spec.Containers[0].Env, corev1.EnvVar{Name: "RELEASE", Value: "next"})
+			})
+			rr = f.settle(rr)
+			Expect(rr.Status.Phase).To(Equal(capacityv1alpha1.PhaseCompleted))
+			Expect(rr.Status.ReasonCode).To(Equal(capacityv1alpha1.ReasonCanarySucceeded))
+			Expect(rr.Status.Reason).To(ContainSubstring("since moved to"))
+
+			By("Green's pods still run, so the entry is Releasing until they are gone")
+			Expect(entryOf(rr).State).To(Equal(capacityv1alpha1.ReservationReleasing))
+			olds := make([]*corev1.Pod, 0, len(oldPrimary.Items))
+			for i := range oldPrimary.Items {
+				olds = append(olds, &oldPrimary.Items[i])
+			}
+			f.deletePods(olds, "")
+			f.deletePods(greenPods, "")
+			f.settleDeployment(green, 0)
+			f.settleDeployment(primary, 2)
+			rr = f.settle(rr)
+			Expect(entryOf(rr)).To(BeNil())
+		})
+
 		It("AT13: a failed rollout is reported as Failed and its reservation is held until Green's pods are gone (E10)", func() {
 			f, green, _ := flaggerApp("2", nil)
 			expectStatus(f.call(f.h, flagger.StageRollout), http.StatusOK, "approved")
@@ -157,7 +199,7 @@ var _ = Describe("Flagger gate and lifecycle (Phase D)", Ordered, func() {
 			Expect(cond(rr, capacityv1alpha1.ConditionReservationReleased).Status).To(Equal(metav1.ConditionTrue))
 		})
 
-		It("AT16, D11: a revision pushed mid-rollout supersedes the old request, and the rollback hook aborts it when it is not authorized", func() {
+		It("AT16, D11: a revision pushed mid-rollout supersedes the old request, and the rollback hook, when Flagger reaches it (only once Green is ready: Kind K06), aborts it when it is not authorized", func() {
 			f, green, primary := flaggerApp("2", nil)
 			expectStatus(f.call(f.h, flagger.StageRollout), http.StatusOK, "approved")
 			old := f.only()

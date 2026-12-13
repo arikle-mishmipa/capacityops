@@ -89,6 +89,11 @@ const (
 	// ConditionStorageSafe is the storage preflight outcome: True when the
 	// release uses no persistent storage or its access is compatible.
 	ConditionStorageSafe = "StorageSafe"
+	// ConditionPromoted is True once CapacityOps saw Flagger promote this
+	// revision: the Canary was Promoting or Finalising while it was the live
+	// target template. A later revision then does not turn the request into
+	// Superseded: it is reported as Completed (or Failed).
+	ConditionPromoted = "Promoted"
 )
 
 // Reason codes set by the ReleaseRequest controller (status.reasonCode and
@@ -127,6 +132,7 @@ const (
 	ReasonStorageConflict      = "StorageConflict"
 	ReasonPromotionHeld        = "PromotionHeld"
 	ReasonRevisionUnauthorized = "RevisionNotAuthorized"
+	ReasonPromotionObserved    = "PromotionObserved"
 )
 
 // StorageDecision is the outcome of the storage safety preflight.

@@ -157,6 +157,29 @@ func (d *decision) flaggerEnd(e *capacityv1alpha1.LedgerReservation) (to capacit
 	return "", "", "", false
 }
 
+// promotedThenReplaced handles a new target revision that arrives after
+// Flagger promoted this one (seen in Kind: a release pushed seconds after
+// Succeeded). The request was deployed, so it is reported as Completed, or as
+// Failed if Flagger failed the promotion; it is not Superseded. Either way the
+// reservation is released only through ReleaseSafe.
+func (d *decision) promotedThenReplaced(live string) (to capacityv1alpha1.ReleasePhase, code, msg string, ok bool) {
+	if !d.isFlagger() || !conditionTrue(d.rr.Status.Conditions, capacityv1alpha1.ConditionPromoted) {
+		return "", "", "", false
+	}
+	since := d.rr.CreationTimestamp.Time
+	if d.own != nil {
+		since = d.own.Entry.CreatedAt.Time
+	}
+	if d.canary != nil {
+		if succeeded, ended := d.canary.EndedAfter(since); ended && !succeeded {
+			return capacityv1alpha1.PhaseFailed, capacityv1alpha1.ReasonCanaryFailed,
+				"Flagger failed the promotion of this revision; the target has since moved to " + live, true
+		}
+	}
+	return capacityv1alpha1.PhaseCompleted, capacityv1alpha1.ReasonCanarySucceeded,
+		"Flagger promoted this revision; the target has since moved to " + live, true
+}
+
 // finishing reports a Flagger rollout near its end, to be re-checked soon.
 func (d *decision) finishing() bool {
 	return d.canary != nil && (d.canary.Phase == flagger.PhasePromoting || d.canary.Phase == flagger.PhaseFinalising ||

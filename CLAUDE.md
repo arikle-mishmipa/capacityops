@@ -35,7 +35,7 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 ## Layout
 (Lab: `lab/kind` holds the reproducible Flagger experiments, see its README.)
 
-`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` ledger (CAS store, binding, snapshot, authorization) · `internal/controller` reconcilers · `internal/integrations/flagger` webhook adapter · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration · `docs/`.
+`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` ledger (CAS store, binding, snapshot, authorization) · `internal/controller` reconcilers · `internal/integrations/flagger` gate HTTP server and Canary reader · `internal/storage` pure storage preflight · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration (`tests/kind`: Phase D Flagger scenarios, GitHub Actions only) · `docs/`.
 
 ## Commands
 - `make manifests generate` after any change to `api/` or to RBAC markers.
@@ -56,4 +56,9 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
   - Active entries never expire; release only through `ReleaseSafe`.
   - Phase transitions must be legal in `legalTransitions` (`internal/controller/releaserequest_status.go`).
 - Phase C envtest specs are named C01–C25 / AT* / T25 (`internal/controller/ledger_*_test.go`). Run them alone with `-ginkgo.focus "Phase C"`. Put `-timeout` and other `go test` flags **before** `-ginkgo.*` flags. Ginkgo refuses `go test -count>1`, so repeat runs with a shell loop. envtest has no quota controller: tests subtract usage after deleting pods, but pod creation is charged by the real admission plugin.
+- Phase D specs (`internal/controller/flagger_*_test.go`) run with `-ginkgo.focus "Phase D"`. They install the vendored Flagger v1.45.0 Canary CRD from `internal/integrations/flagger/testdata/` (upstream sha256 in its header); the first spec (AT19) runs before it is installed. Re-vendor it on any Flagger upgrade.
+- Flagger rules from the v1.45.0 source (do not re-research): every status write sets the Canary `lastTransitionTime`; every promotion creates a new primary ReplicaSet (random `flagger-id` annotation); the gate checksum is not the revision (identity comes from the live target template).
+- The gate (`/gate/confirm-rollout|confirm-promotion|rollback`, port 8090) answers only from `reservation.Authorize`. `rollback` returns 200 only for a definite enforce-mode refusal; every error means "no rollback".
+- Storage preflight results are `Safe`, `NotApplicable`, `Conflict`, `Unknown` or `Unsupported`; only the first two pass. Never compare storage by claim name: use `storage.IdentityOf`.
+- Kind scenarios (`tests/kind/run.sh`) refuse to run outside GitHub-hosted runners. Never run them locally.
 - Commit messages are imperative and scoped (e.g. `capacity: add sidecar-aware pod demand`).

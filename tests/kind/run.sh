@@ -142,6 +142,7 @@ k05_failed() { # T11, AT13: analysis fails, Flagger rolls back, reservation rele
   wait_for 120 reservations_are e2e-enforce 0
   check K05.4 "AT13/E10: reservation released once Green is gone" reservations_are e2e-enforce 0
   check K05.5 "AT13: Green scaled to 0" replicas_are $ns $app_name 0
+  check K05.6 "AT12: v2, v3 and v4 all report Completed, although v5 followed v4 within seconds" rr_phase_count_is $ns Completed 3
   canary $ns $app_name 4
   snap $ns k05-done
 }

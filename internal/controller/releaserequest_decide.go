@@ -112,6 +112,10 @@ func (d *decision) decide() (reservation.Mutation, error) {
 		pinned = rr.Status.Identity.Revision
 	}
 	if pinned != "" && pinned != snap.Revision {
+		if to, code, msg, ok := d.promotedThenReplaced(snap.Revision); ok {
+			d.p.event(evNormal, code, "%s", msg)
+			return d.finish(to, code, msg)
+		}
 		d.p.event(evNormal, capacityv1alpha1.ReasonSuperseded, "target now runs revision %s", snap.Revision)
 		return d.finish(capacityv1alpha1.PhaseSuperseded, capacityv1alpha1.ReasonSuperseded,
 			fmt.Sprintf("the target's revision changed from %s to %s", pinned, snap.Revision))
@@ -373,6 +377,10 @@ func (d *decision) active(gov *capacityv1alpha1.CapacityPolicy, e *capacityv1alp
 		if to, code, msg, ok := d.flaggerEnd(e); ok {
 			d.p.event(evNormal, code, "%s", msg)
 			return d.finish(to, code, msg)
+		}
+		if d.canary != nil && (d.canary.Phase == flagger.PhasePromoting || d.canary.Phase == flagger.PhaseFinalising) {
+			d.cond(capacityv1alpha1.ConditionPromoted, true, capacityv1alpha1.ReasonPromotionObserved,
+				"Flagger is promoting this revision to "+d.canary.PrimaryName())
 		}
 	} else if reservation.RolloutFinished(e.Strategy, obs) {
 		d.p.event(evNormal, capacityv1alpha1.ReasonRolloutQuiescent, "the release's workloads are at rest")
