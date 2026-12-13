@@ -71,12 +71,14 @@ k01_baseline() { # T01, AT1, AT12: sufficient quota, full rollout, reservation r
   snap $ns k01-approved
   check K01.1 "T01: gate creates one ReleaseRequest and approves v2" rr_phase_is $ns "Approved|Deploying|Completed"
   wait_for 300 phase_is $ns $app_name Succeeded
+  local t_ok=$SECONDS
   snap $ns k01-succeeded
   check K01.2 "T01/AT12: Flagger promotes v2 (Canary Succeeded)" phase_is $ns $app_name Succeeded
   check K01.3 "T01: primary runs v2" primary_is $ns $app_name v2
   wait_for 120 rr_phase_is $ns Completed
   check K01.4 "AT12: ReleaseRequest Completed (CanarySucceeded)" rr_reason_is $ns CanarySucceeded
   wait_for 120 reservations_are e2e-enforce 0
+  log "lock and reservation released $((SECONDS - t_ok)) s after the Canary reported Succeeded (2 s polling)"
   check K01.5 "AT12/E10: reservation released after completion" reservations_are e2e-enforce 0
   check K01.6 "AT10: one ReleaseRequest for one revision despite repeated gate calls" test "$(rr_count $ns)" = 1
   snap $ns k01-done
@@ -125,6 +127,9 @@ k04_promotion_hold() { # T14, E14b: promotion no longer fits; held, then resumed
   quota 2
   wait_for 240 phase_is $ns $app_name Succeeded
   check K04.4 "T14: promotion proceeds after the quota is restored" primary_is $ns $app_name v4
+  # The lock lasts until CapacityOps releases the entry, shortly after Flagger
+  # reports Succeeded (measured in K01). The next release waits for that.
+  wait_for 120 reservations_are e2e-enforce 0
   snap $ns k04-done
 }
 

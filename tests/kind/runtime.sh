@@ -52,10 +52,12 @@ spec:
   revision: v1
   strategy: BlueGreen
 EOF
-wait_for 90 bash -c "[ \"\$(kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n rt get releaserequest web-v1 -o jsonpath='{.status.phase}')\" = Approved ]"
+# The target already runs this revision, so the approved entry is claimed at
+# once: Approved, then Deploying (Active entry).
+rt_phase_ok() { [[ "$(k -n rt get releaserequest web-v1 -o jsonpath='{.status.phase}')" =~ ^(Approved|Deploying)$ ]]; }
+wait_for 90 rt_phase_ok
 k -n rt get releaserequest web-v1 -o yaml >"$EVIDENCE/releaserequest.yaml"
-check "$ID.5" "a direct ReleaseRequest that fits is Approved on $ARCH" \
-  bash -c "[ \"\$(kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n rt get releaserequest web-v1 -o jsonpath='{.status.phase}')\" = Approved ]"
+check "$ID.5" "a direct ReleaseRequest that fits is approved (Approved or Deploying) on $ARCH" rt_phase_ok
 check "$ID.6" "the ledger holds its reservation" reservations_are runtime 1
 check "$ID.7" "the revision lock is in force for the reserved target" \
   bash -c "kubectl --kubeconfig '$KUBECONFIG' --context '$CTX' -n rt set env deploy/web E2E_PROBE=1 2>&1 | grep -q 'CapacityOps revision lock'"

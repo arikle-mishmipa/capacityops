@@ -40,7 +40,13 @@ release() {
   set_rev "$1" "$2" "$3"
   wait_for 120 phase_is "$1" "$2" Progressing
 }
-done_release() { wait_for 300 phase_is "$1" "$2" Succeeded; }
+# done_release <ns> <name>: wait for the promotion and for CapacityOps to
+# release the entry (the lock lasts until then).
+done_release() {
+  wait_for 300 phase_is "$1" "$2" Succeeded
+  [ "$1" = e2e ] && wait_for 120 reservations_are e2e-enforce 0
+  return 0
+}
 
 template_change_refused() { # <ns> <name> <value>
   local out
