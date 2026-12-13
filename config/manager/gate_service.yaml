@@ -1,0 +1,23 @@
+# The Flagger gate (confirm-rollout, confirm-promotion, rollback). ClusterIP
+# only: the gate must never be exposed outside the cluster. Flagger reaches it
+# at http://capacityops-gate.capacityops-system/gate/<hook>. A NetworkPolicy
+# restricting callers to Flagger is part of Phase E.
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: capacityops
+    app.kubernetes.io/managed-by: kustomize
+  name: gate
+  namespace: system
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 80
+    protocol: TCP
+    targetPort: gate
+  selector:
+    control-plane: controller-manager
+    app.kubernetes.io/name: capacityops

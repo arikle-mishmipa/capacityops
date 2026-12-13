@@ -273,7 +273,7 @@ func TestAccountingThroughLifecycle(t *testing.T) {
 		{"all 6 pods of the peak attributed to the release", 6, "1500m", "0", "2500m"},
 	}
 	for _, s := range steps {
-		out := RefreshOutstanding(&e, s.consumedPods)
+		out := RefreshOutstanding(&e, s.consumedPods, 0)
 		eqList(t, s.name+": outstanding", out, rl("requests.cpu", s.wantOutstanding, "pods", fmt.Sprint(6-min(s.consumedPods, 6))))
 		total := used.DeepCopy()
 		total.Add(resource.MustParse(s.usedAdded))
@@ -286,15 +286,15 @@ func TestAccountingThroughLifecycle(t *testing.T) {
 		}
 	}
 	// A terminating pod is still in usage but not consumed: counted twice (safe).
-	out := RefreshOutstanding(&e, 1) // 2 Green pods exist, 1 terminating
+	out := RefreshOutstanding(&e, 1, 0) // 2 Green pods exist, 1 terminating
 	eqList(t, "terminating pod", out, rl("requests.cpu", "1250m", "pods", "5"))
 	// More consumed pods than the peak never makes outstanding negative.
-	eqList(t, "floor", RefreshOutstanding(&e, 50), rl("requests.cpu", "0", "pods", "0"))
+	eqList(t, "floor", RefreshOutstanding(&e, 50, 0), rl("requests.cpu", "0", "pods", "0"))
 	// Unplanned growth (C24): a BlueGreen plan attributes only Green's 2
 	// planned pods. Green grown to 6 pods by its HPA still leaves the 4
 	// promotion pods outstanding.
 	e.AttributablePods = 2
-	eqList(t, "unplanned Green growth", RefreshOutstanding(&e, 6), rl("requests.cpu", "1", "pods", "4"))
+	eqList(t, "unplanned Green growth", RefreshOutstanding(&e, 6, 0), rl("requests.cpu", "1", "pods", "4"))
 }
 
 func TestQueueOrder(t *testing.T) {
@@ -362,4 +362,16 @@ func TestRetryRecomputesAndIsBounded(t *testing.T) {
 	if _, err := Retry(ctx, b, func(context.Context, int) (int, error) { calls++; return 0, other }); !errors.Is(err, other) || calls != 1 {
 		t.Fatalf("non-conflict errors are not retried: %v after %d", err, calls)
 	}
+}
+
+// TestRefreshOutstandingPromoted covers R18: promoted production pods offset
+// the reservation only up to AttributablePromotedPods, and not at all when the
+// lifecycle is not followed (AttributablePromotedPods 0).
+func TestRefreshOutstandingPromoted(t *testing.T) {
+	e := capacityv1alpha1.LedgerReservation{Peak: rl("requests.cpu", "1", "pods", "4"),
+		PodCharge: rl("requests.cpu", "250m", "pods", "1"), AttributablePods: 2}
+	eqList(t, "direct request: promoted pods stay reserved", RefreshOutstanding(&e, 2, 2), rl("requests.cpu", "500m", "pods", "2"))
+	e.AttributablePromotedPods = 2
+	eqList(t, "followed lifecycle", RefreshOutstanding(&e, 2, 2), rl("requests.cpu", "0", "pods", "0"))
+	eqList(t, "promoted growth beyond the plan", RefreshOutstanding(&e, 0, 5), rl("requests.cpu", "500m", "pods", "2"))
 }

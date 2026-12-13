@@ -41,7 +41,7 @@ func (p ReleasePhase) IsTerminal() bool {
 }
 
 // Decision is the outcome of a capacity evaluation.
-// +kubebuilder:validation:Enum=Fits;Insufficient;Unknown;Unsupported
+// +kubebuilder:validation:Enum=Fits;Insufficient;Unsafe;Unknown;Unsupported
 type Decision string
 
 const (
@@ -54,6 +54,9 @@ const (
 	// DecisionUnsupported means a quota or mutation cannot be evaluated reliably
 	// (e.g. scoped quotas, extended resources, unknown admission mutations).
 	DecisionUnsupported Decision = "Unsupported"
+	// DecisionUnsafe means capacity fits but a preflight check found the
+	// release unsafe (the storage preflight, architecture §5.10).
+	DecisionUnsafe Decision = "Unsafe"
 )
 
 // ReleaseStrategy is the deployment strategy of a release.
@@ -83,6 +86,9 @@ const (
 	// ConditionReservationReleased is True once no pod of the release remains
 	// and its reservation was removed from the ledger.
 	ConditionReservationReleased = "ReservationReleased"
+	// ConditionStorageSafe is the storage preflight outcome: True when the
+	// release uses no persistent storage or its access is compatible.
+	ConditionStorageSafe = "StorageSafe"
 )
 
 // Reason codes set by the ReleaseRequest controller (status.reasonCode and
@@ -113,7 +119,108 @@ const (
 	ReasonReleaseNotSafeYet     = "PodsRemain"
 	ReasonReservationReleased   = "Released"
 	ReasonApprovalWithoutLedger = "ApprovalWithoutReservation"
+	// Flagger lifecycle (Phase D).
+	ReasonCanarySucceeded      = "CanarySucceeded"
+	ReasonCanaryFailed         = "CanaryFailed"
+	ReasonCanaryNotFound       = "CanaryNotFound"
+	ReasonFlaggerNotInstalled  = "FlaggerNotInstalled"
+	ReasonStorageConflict      = "StorageConflict"
+	ReasonPromotionHeld        = "PromotionHeld"
+	ReasonRevisionUnauthorized = "RevisionNotAuthorized"
 )
+
+// StorageDecision is the outcome of the storage safety preflight.
+// +kubebuilder:validation:Enum=NotApplicable;Safe;Conflict;Unknown;Unsupported
+type StorageDecision string
+
+// Storage preflight decisions.
+const (
+	StorageNotApplicable StorageDecision = "NotApplicable"
+	StorageSafe          StorageDecision = "Safe"
+	StorageConflict      StorageDecision = "Conflict"
+	StorageUnknown       StorageDecision = "Unknown"
+	StorageUnsupported   StorageDecision = "Unsupported"
+)
+
+// StorageAssessment is the result of the read-only storage safety preflight
+// (architecture §5.10). It checks Kubernetes API-level access compatibility
+// (access modes, read-only mounts, shared underlying volumes). It never
+// evaluates application data compatibility, locking, replication or
+// migration safety, and it says nothing about storage-driver behaviour.
+type StorageAssessment struct {
+	Decision StorageDecision `json:"decision"`
+	// ReasonCode is a stable code, e.g. "SharedWritableVolume".
+	// +kubebuilder:validation:MaxLength=64
+	ReasonCode string `json:"reasonCode"`
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message"`
+	// Digest hashes the storage facts the assessment depends on.
+	// +kubebuilder:validation:MaxLength=80
+	// +optional
+	Digest string `json:"digest,omitempty"`
+	// Volumes lists the new template's persistent volumes.
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Volumes []StorageVolume `json:"volumes,omitempty"`
+	// Conflicts lists the problems found, worst first.
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Conflicts []StorageIssue `json:"conflicts,omitempty"`
+}
+
+// StorageVolume describes one persistent volume of the new template.
+type StorageVolume struct {
+	// Volume is the pod volume name.
+	// +kubebuilder:validation:MaxLength=63
+	Volume string `json:"volume"`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Claim string `json:"claim,omitempty"`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PersistentVolume string `json:"persistentVolume,omitempty"`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	StorageClass string `json:"storageClass,omitempty"`
+	// Identity names the underlying storage without exposing it: the CSI
+	// driver (or volume source type) and a hash of the volume handle.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Identity string `json:"identity,omitempty"`
+	// +kubebuilder:validation:MaxItems=4
+	// +optional
+	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+	// +kubebuilder:validation:MaxLength=16
+	// +optional
+	VolumeMode string `json:"volumeMode,omitempty"`
+	// ReadOnly is true when the new template only reads the volume.
+	ReadOnly bool `json:"readOnly"`
+	// Users is the largest number of pods that would use the storage at the
+	// same time during the rollout, including planned pods.
+	// +optional
+	Users int32 `json:"users,omitempty"`
+}
+
+// StorageIssue is one storage problem found by the preflight.
+type StorageIssue struct {
+	// +kubebuilder:validation:MaxLength=64
+	ReasonCode string `json:"reasonCode"`
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Volume string `json:"volume,omitempty"`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Identity string `json:"identity,omitempty"`
+	// Stage is the first rollout stage at which the problem occurs.
+	// +optional
+	Stage StageName `json:"stage,omitempty"`
+	// Users lists up to 8 pods (and planned pods) that would share the storage.
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message"`
+}
 
 // WorkloadReference identifies a namespaced workload. Only apps/v1 Deployment
 // is supported in v1alpha1.
@@ -420,6 +527,10 @@ type ReleaseRequestStatus struct {
 	// +optional
 	Findings []Finding `json:"findings,omitempty"`
 
+	// Storage is the storage safety preflight result.
+	// +optional
+	Storage *StorageAssessment `json:"storage,omitempty"`
+
 	// +optional
 	Reservation *Reservation `json:"reservation,omitempty"`
 
@@ -457,6 +568,7 @@ type ReleaseRequestStatus struct {
 // +kubebuilder:printcolumn:name="Decision",type=string,JSONPath=`.status.decision`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.status.mode`
 // +kubebuilder:printcolumn:name="Limit",type=string,JSONPath=`.status.limitingConstraint.resource`,priority=1
+// +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=`.status.storage.decision`,priority=1
 // +kubebuilder:printcolumn:name="Queue",type=integer,JSONPath=`.status.queuePosition`,priority=1
 // +kubebuilder:printcolumn:name="Reservation",type=string,JSONPath=`.status.reservation.state`,priority=1
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`,priority=0

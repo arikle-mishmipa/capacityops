@@ -152,6 +152,10 @@ type WorkloadObservation struct {
 	RevisionPodsConsumed int32
 	// OtherPodsCharged counts charged pods of the workload's other templates.
 	OtherPodsCharged int32
+	// PromotedPodsConsumed counts the consumed revision pods of ReplicaSets
+	// created since the release was claimed (baseline of a lifecycle-followed
+	// BlueGreen release only): the promoted new-template production pods.
+	PromotedPodsConsumed int32
 }
 
 // Quiescent reports that a workload has finished rolling: the controller saw
@@ -217,11 +221,14 @@ func ReleaseSafe(e *capacityv1alpha1.LedgerReservation, o Observation) (bool, st
 }
 
 // RefreshOutstanding recomputes an entry's outstanding amount from the
-// target's consumed pods of the revision, counting at most AttributablePods
-// of them (unplanned growth does not cover the rest of the plan). It never
+// release's consumed pods: the target's pods of the revision, counting at most
+// AttributablePods of them (unplanned growth does not cover the rest of the
+// plan), and the promoted production pods, counting at most
+// AttributablePromotedPods (zero unless the lifecycle is followed). It never
 // exceeds the approved peak and never goes below zero.
-func RefreshOutstanding(e *capacityv1alpha1.LedgerReservation, consumedPods int32) corev1.ResourceList {
-	return capacity.Outstanding(e.Peak, e.PodCharge, min(consumedPods, e.AttributablePods))
+func RefreshOutstanding(e *capacityv1alpha1.LedgerReservation, consumedPods, promotedPods int32) corev1.ResourceList {
+	return capacity.Outstanding(e.Peak, e.PodCharge,
+		min(consumedPods, e.AttributablePods)+min(promotedPods, e.AttributablePromotedPods))
 }
 
 // QueueKey orders waiting requests: FIFO by server-assigned creation time,

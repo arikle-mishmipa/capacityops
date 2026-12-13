@@ -9,6 +9,8 @@ rules:
   resources:
   - limitranges
   - namespaces
+  - persistentvolumeclaims
+  - persistentvolumes
   - pods
   - resourcequotas
   verbs:
@@ -60,6 +62,7 @@ rules:
   resources:
   - releaserequests
   verbs:
+  - create
   - get
   - list
   - watch
@@ -71,9 +74,23 @@ rules:
   - create
   - patch
 - apiGroups:
+  - flagger.app
+  resources:
+  - canaries
+  verbs:
+  - get
+- apiGroups:
   - node.k8s.io
   resources:
   - runtimeclasses
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
   verbs:
   - get
   - list

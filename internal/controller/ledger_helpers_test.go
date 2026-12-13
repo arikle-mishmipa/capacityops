@@ -249,7 +249,7 @@ func (f *fixture) authorized(rr *capacityv1alpha1.ReleaseRequest) reservation.Au
 	b, err := reservation.ResolveBinding(ctx, k8sClient, f.ns)
 	Expect(err).NotTo(HaveOccurred())
 	cur := f.get(rr)
-	snap, err := reservation.LoadSnapshot(ctx, k8sClient, cur, nil, nil, f.clk.Now())
+	snap, err := reservation.LoadSnapshot(ctx, k8sClient, cur, nil, nil, f.clk.Now(), nil)
 	rev := ""
 	if err == nil {
 		rev = snap.Revision
