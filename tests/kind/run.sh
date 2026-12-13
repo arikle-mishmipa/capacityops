@@ -195,6 +195,8 @@ k06_midflight_no_fit() { # E01, E05, E07, T13, AT16, D37: an incompatible revisi
   wait_for 300 phase_is $ns $app_name Succeeded
   snap $ns e01-v6-done
   check E05.1 "E05: Flagger promotes v6 while the target is locked" primary_is $ns $app_name v6
+  # CapacityOps ends the request once Green's pods are gone, a few seconds after Flagger's Succeeded.
+  wait_for 120 rr_phase_is $ns 'Completed|Superseded|Failed|Cancelled|Expired'
   check E01.4 "E01: the v6 request is Completed (not superseded)" rr_phase_is $ns Completed
   wait_for 120 reservations_are e2e-enforce 0
   check E01.5 "E30: the lock and reservation end with the release" reservations_are e2e-enforce 0
