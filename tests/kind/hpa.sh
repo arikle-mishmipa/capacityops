@@ -12,10 +12,12 @@ mkdir -p "$EVIDENCE/hpa"
 RESULTS="$EVIDENCE/results-hpa.tsv"
 
 FORTIO_IMAGE="fortio/fortio:1.77.0@sha256:516a4d9369652532ce85c1a7bb7893478fb8deb8f984df01d0a7cd7bcc3afeec"
-QPS="${HPA_QPS:-1500}"
+QPS="${HPA_QPS:-2500}"
 SEGMENTS="${HPA_SEGMENTS:-4}"   # load segments of 30 s each
-QUOTA_CPU=300m                  # 6 production pods x 50m, or Green (2 x 50m) + 4 production pods
-RAISED_CPU=600m                 # case B: Green, the promotion surge and NextScaleUp headroom fit
+QUOTA_CPU=250m                  # production at its HPA maximum (5 x 50m), or Green (2 x 50m) + only 3 production pods
+# Case B after the load: 100m used + 150m NextScaleUp headroom (2 -> 5 pods) + 350m release demand
+# (Green 2 pods, and a promotion that replaces the 5 protected production pods) = 600m.
+RAISED_CPU=800m
 
 install_metrics() {
   log "install metrics-server $METRICS_SERVER_CHART_VERSION"
@@ -70,7 +72,7 @@ metadata: {name: podinfo, namespace: $ns}
 spec:
   scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
   minReplicas: 2
-  maxReplicas: 6
+  maxReplicas: 5
   metrics:
     - type: Resource
       resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}
@@ -151,8 +153,14 @@ case_a() { # Flagger alone
   echo "$((SECONDS - t0))" >"$EVIDENCE/hpa/$ns-rollout-seconds"
   stop_sampler $ns
   snap $ns hpa-a-done
-  check HPA-A.1 "baseline is valid: Flagger alone ran Green while production needed the quota (FailedCreate seen)" \
-    test "$(tail -1 "$EVIDENCE/hpa/$ns-samples.csv" | cut -d, -f11)" -gt 0
+  check HPA-A.1 "baseline is valid: production stayed below its HPA's desired count for at least 20 s" \
+    python3 -I "$KIND_DIR/hpa_report.py" --starved "$EVIDENCE/hpa/$ns-samples.csv"
+  check HPA-A.2 "baseline is valid: quota refused production (primary) pods while Green held quota" primary_refused $ns
+}
+
+primary_refused() { # FailedCreate events of the production ReplicaSets
+  k -n "$1" get events --field-selector reason=FailedCreate \
+    -o jsonpath='{range .items[*]}{.involvedObject.name}{"\n"}{end}' 2>/dev/null | grep -q '^podinfo-primary-'
 }
 
 case_b() { # Flagger with CapacityOps (enforce)

@@ -1,5 +1,6 @@
 """Summarise the HPA experiment (tests/kind/hpa.sh).
 
+--starved <samples.csv>: exit 0 if production was below its HPA's desired count for >= 20 s.
 --reached <samples.csv>: exit 0 if production reached the replicas its HPA
 asked for (max available >= max desired), else 1.
 --summary <dir>: print a Markdown comparison of case A (hpa-a) and B (hpa-b).
@@ -118,5 +119,7 @@ def summary(directory):
 if __name__ == "__main__":
     if sys.argv[1] == "--reached":
         sys.exit(0 if reached(sys.argv[2]) else 1)
+    if sys.argv[1] == "--starved":
+        sys.exit(0 if seconds_below(samples(sys.argv[2])) >= 20 else 1)
     if sys.argv[1] == "--summary":
         summary(sys.argv[2])
