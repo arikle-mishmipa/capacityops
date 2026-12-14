@@ -1,0 +1,18 @@
+# Enforce-mode policy for namespaces labelled capacityops.io/governed=true.
+# Mirrors the policy the CI scenarios use (tests/kind/run.sh setup).
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: CapacityPolicy
+metadata:
+  name: quickstart
+spec:
+  namespaceSelector:
+    matchLabels:
+      capacityops.io/governed: "true"
+  mode: enforce
+  hpaProtection:
+    mode: NextScaleUp
+  promotion:
+    reserve: true
+  maxConcurrentRollouts: 1
+  queueTimeout: 15m
+  approvalTTL: 10m
