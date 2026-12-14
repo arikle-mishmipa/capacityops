@@ -9,6 +9,7 @@ import csv
 import glob
 import json
 import os
+import re
 import sys
 
 
@@ -34,14 +35,17 @@ def reached(path):
 def fortio_runs(directory, ns):
     runs = []
     for path in sorted(glob.glob(os.path.join(directory, ns + "-fortio-*.log"))):
-        text = open(path).read()
+        with open(path) as handle:
+            # `kubectl logs` interleaves fortio's stderr note with the JSON on
+            # stdout, sometimes in the middle of the document.
+            text = re.sub(r"Successfully wrote \d+ bytes of Json data to stdout\n", "", handle.read())
         start = text.find("{")
         if start < 0:
-            continue
+            sys.exit(f"{path}: no JSON result")
         try:
             data, _ = json.JSONDecoder().raw_decode(text[start:])
-        except ValueError:
-            continue
+        except ValueError as error:
+            sys.exit(f"{path}: unreadable result, refusing to summarize without it: {error}")
         runs.append(data)
     return runs
 

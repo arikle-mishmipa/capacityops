@@ -115,12 +115,14 @@ Run 49137342338 (commit `d512ee1`), job "Production HPA, Flagger alone vs with C
 | Green replicas (max) | 2 (during the load) | 0 during the load; 2 after the quota raise |
 | HPA CPU utilization (max %) | 169 | 184 |
 | `FailedCreate` events (quota rejections) | **16**, all for production (`podinfo-primary-*`) pods | **0** |
-| HTTP requests | 224,928 | 223,775 |
+| HTTP requests (see note) | 224,928 | 223,775 |
 | HTTP errors | 0 (0.0 %) | 0 (0.0 %) |
 | Latency p50 / p90 / p99, worst 30 s segment | 0.6 / 1.5 / 38.8 ms | 0.7 / 24.0 / 96.4 ms |
 | Achieved QPS (mean of segments) | 2,499.9 | 2,485.8 |
 | Rollout outcome and duration | **Canary Failed** after 169 s | Succeeded; 384 s from the release, 190 s after the quota raise |
 | ReleaseRequest lifecycle (UTC) | — | Queued 17:21:01 → Approved 17:24:07 → Deploying 17:24:12 → Completed 17:27:12; ledger entry written at approval, removed at completion |
+
+**Note (added for v1.0.0-alpha.1).** The request, latency and QPS rows above cover only three of the four load segments of each case: the report script silently dropped one unreadable segment per case. Recomputed from all four: 299,904 and 298,751 requests, zero errors, latency unchanged, mean QPS 2,499.9 and 2,489.0. See [benchmarks.md](benchmarks.md) §1.
 
 **What the timelines show** (CSV samples):
 - **A.** Flagger scaled Green to 2 at 17:17:19, using 100m of the 250m quota. Under load the HPA asked for 5 production pods at 17:18:05; quota admission refused the extra pods (`exceeded quota: compute, requested: requests.cpu=50m, used: 250m, limited: 250m`), and production stayed at 3 available for the rest of the load. Flagger then failed the release itself: at every interval it checks the primary, which reported "3 out of 5 new replicas have been updated", and at 17:19:59 it logged "Canary failed! Scaling down podinfo.hpa-a". So without CapacityOps, the release both starved production and failed.

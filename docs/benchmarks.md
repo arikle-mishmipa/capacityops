@@ -43,10 +43,12 @@ This is real HPA scaling driven by CPU load, not manual scaling.
 | Seconds with production below its HPA's desired count | **120** | **5** (one sample interval) |
 | Green replicas (max) | 2, during the load | 0 during the load; 2 after the quota raise |
 | Pod creations refused by quota (`FailedCreate`) | **16**, all production pods | **0** |
-| HTTP requests | 224,928 | 223,775 |
+| HTTP requests (all four 30 s segments) | 299,904 | 298,751 |
 | HTTP errors | 0 (0.0%) | 0 (0.0%) |
 | Latency p50 / p90 / p99, worst 30 s segment | 0.6 / 1.5 / 38.8 ms | 0.7 / 24.0 / 96.4 ms |
 | Release outcome | Flagger failed the release after 169 s | queued, then approved, promoted and completed; 384 s from the release, 190 s after the quota raise |
+
+**Correction.** The summary that run produced counted 224,928 and 223,775 requests. `kubectl logs` had interleaved a fortio message into the JSON of one load segment in each case, and the report script dropped that segment without saying so. The request totals above, and the latency rows, are recomputed from all four segments of each case using the same raw logs from the run's `kind-hpa-evidence` artifact. Errors stay at zero and latency is unchanged; the production replica and quota figures never came from those logs. The script now removes the message and fails on any segment it cannot read.
 
 Derived figures for this scenario:
 - Time below the desired replica count: 120 s → 5 s, a reduction of about **95.8%** ((120 − 5) / 120).
