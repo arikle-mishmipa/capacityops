@@ -43,7 +43,7 @@ Passing the race detector shows no data race in the executed paths. It does not 
 
 ## 3. Vulnerability scans
 
-Tool: `govulncheck` v1.1.4 against the Go vulnerability database (vuln.go.dev), run outside the repository. `govulncheck` reports known vulnerabilities in Go code and distinguishes reachable code from dependency presence; finding nothing does not prove the software is free of vulnerabilities, and it does not scan container base images.
+Tool: `govulncheck` against the Go vulnerability database (vuln.go.dev), run outside the repository. The local runs below used v1.1.4; the release validation workflow uses v1.11.0, because v1.1.4 crashes on Linux with Go 1.27. `govulncheck` reports known vulnerabilities in Go code and distinguishes reachable code from dependency presence; finding nothing does not prove the software is free of vulnerabilities, and it does not scan container base images.
 
 ### Release baseline `6633f85` (before the update)
 

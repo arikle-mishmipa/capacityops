@@ -55,6 +55,13 @@ is() { [ "$("${@:2}")" = "$1" ]; }
 rr() { jp shop releaserequests "{.items[0].status.$1}"; }
 lacks() { ! "$@" >/dev/null 2>&1; }
 
+# Both fields are omitted from the status when the ledger is empty.
+no_reservations() {
+  local out
+  out="$(kubectl get capacitypolicy quickstart -o 'jsonpath={.status.reservations}{.status.reservationCount}')" || return 1
+  [ -z "$out" ]
+}
+
 assert_step() {
   case "$1" in
     prerequisites_1) check Q0 "tools are present" true ;;
@@ -83,7 +90,7 @@ assert_step() {
       check Q8.1 "Flagger promoted the release" is Succeeded jp shop canary/podinfo '{.status.phase}'
       check Q8.2 "production runs v2" is v2 jp shop deploy/podinfo-primary '{.spec.template.spec.containers[0].env[?(@.name=="PODINFO_UI_MESSAGE")].value}'
       check Q8.3 "request is Completed" is Completed rr phase
-      check Q8.4 "no reservation left" is 0 kubectl get capacitypolicy quickstart -o 'jsonpath={.status.reservationCount}' ;;
+      check Q8.4 "no reservation left" no_reservations ;;
     9_1) check Q9 "direct ReleaseRequest was approved and then deleted" lacks kubectl -n shop-direct get releaserequest web-manual ;;
     cleanup_1)
       check Q10.1 "CapacityOps CRDs are removed" lacks kubectl get crd capacitypolicies.capacity.capacityops.io

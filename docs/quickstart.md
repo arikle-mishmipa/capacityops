@@ -151,7 +151,7 @@ kubectl -n shop get releaserequests
 kubectl get capacitypolicies
 ```
 
-The request goes `Queued` → `Approved` → `Deploying` → `Completed`: Flagger scales Green, runs the analysis and promotes v2, and CapacityOps removes the reservation. Do this within the policy's `queueTimeout` (15 minutes in the example); after that the request ends `Failed` (`QueueTimeout`) and the next change to the target opens a new one.
+The request goes `Queued` → `Approved` → `Deploying` → `Completed`: Flagger scales Green, runs the analysis and promotes v2, and CapacityOps removes the reservation (the `RESERVATIONS` column of the last command is empty when there are none). Do this within the policy's `queueTimeout` (15 minutes in the example); after that the request ends `Failed` (`QueueTimeout`) and the next change to the target opens a new one.
 
 ### 9. A direct ReleaseRequest, without Flagger
 
