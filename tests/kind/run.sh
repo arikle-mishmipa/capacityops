@@ -227,17 +227,23 @@ k06_race() { # E01 race: template writes race the approval, the lock and Green c
   local w="$EVIDENCE/$ns/race-writes.tsv"
   : >"$w"
   set_rev $ns $app_name v8
-  # 40 writes, one every 0.5 s, starting at once: some land before the
-  # reservation, the rest must be refused once the lock holds.
+  # One write every 0.5 s, starting at once: some land before the
+  # reservation, the rest must be refused once the lock holds. Flagger asks
+  # the gate every 10 s and the gate holds any revision that changes while it
+  # is evaluated (Superseded), so when the approval lands is not fixed: keep
+  # writing until the lock has refused 10 writes, at least 40 and at most 160
+  # writes (about 90 s, nine Flagger checks).
   # Each line records when the write was sent and when kubectl returned: a
   # write is admitted somewhere in between, so only the send time bounds it.
-  local sent res
-  for i in $(seq 1 40); do
+  local sent res refused=0 i=0
+  while [ $i -lt 160 ] && { [ $i -lt 40 ] || [ $refused -lt 10 ]; }; do
+    i=$((i + 1))
     sent="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
     if k -n $ns set env deploy/$app_name "PODINFO_UI_MESSAGE=v8-r$i" >/dev/null 2>&1; then
       res=admitted
     else
       res=refused
+      refused=$((refused + 1))
     fi
     printf '%s\t%s\t%s\tv8-r%s\n' "$sent" "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$res" "$i" >>"$w"
     sleep 0.5
