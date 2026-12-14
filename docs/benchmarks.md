@@ -9,7 +9,7 @@ Measured evidence for **v1.0.0-alpha.1**. Every number here comes from a recorde
 | | |
 |---|---|
 | CI run | [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), job "Production HPA, Flagger alone vs with CapacityOps" |
-| Tested commit | `d512ee1`. Its operator code is identical to this release's `main` baseline `6633f85` (the commits between them changed documentation only). The release candidate updates Go dependencies for security fixes; see [test-results.md](test-results.md) §4 |
+| Tested commit | `d512ee1`. Its operator code is identical to this release's `main` baseline `6633f85` (the commits between them changed documentation only). The release candidate updates Go dependencies for security fixes; see [test-results.md](test-results.md) §4. The figures below were measured on `d512ee1`, not on the release commit |
 | Evidence | artifact `kind-hpa-evidence`: `hpa/summary.md`, one CSV sample every 5 s per case, the load generator's JSON reports, snapshots and Events (GitHub keeps artifacts for 14 days; the numbers are also recorded in [phase-d-closure.md](phase-d-closure.md) §4) |
 | Script | [`tests/kind/hpa.sh`](../tests/kind/hpa.sh), report [`tests/kind/hpa_report.py`](../tests/kind/hpa_report.py) |
 

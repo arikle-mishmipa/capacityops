@@ -4,7 +4,7 @@
 
 The CapacityOps manager binary (`cmd/`) links the third-party Go modules below and the Go standard library. Each keeps its own licence; nothing here changes those licences or grants rights in CapacityOps itself (see [NOTICE.md](NOTICE.md)). Licence types are detected from each module's licence file and were reviewed by hand for this release; this is not legal advice.
 
-Generated for go1.27.5 from `go list -deps ./cmd/`: 90 modules plus the standard library.
+Generated for go1.27.5 from `go list -deps ./cmd/` (GOOS=linux): 90 modules plus the standard library (91 rows below). A Linux amd64 and a Linux arm64 build link the same modules.
 
 | Licence | Components |
 |---|---|

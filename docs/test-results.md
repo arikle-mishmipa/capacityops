@@ -8,7 +8,7 @@ Every result below was executed; each states where and on which code. "envtest" 
 |---|---|---|
 | `6633f85` | `main`: Phase D merged (the release baseline) | CI Tests and Lint passed (runs 49149744668, 49149744697) |
 | `d512ee1` | Same operator code as `6633f85`; later commits changed documentation only | Kind run 49137342338: gate scenarios 44/44, HPA experiment 9/9 |
-| release candidate | `6633f85` plus security dependency updates (Go 1.27.5, patched modules; no code change) and release documentation | local regression below (§2); vulnerability scans (§3). **Kind and CI runs on the release-candidate commit are pending** (§4) |
+| release candidate | `6633f85` plus security dependency updates (Go 1.27.5, patched modules; no code change) and release documentation | local regression below (§2); vulnerability scans (§3); CI and Kind runs on the exact commit are recorded on the release pull request (§4) |
 
 ## 2. Local regression on the release candidate
 
@@ -77,7 +77,7 @@ Remediation: Go toolchain 1.27.5; `golang.org/x/net` v0.64.0, `google.golang.org
 
 The gate scenarios: K01 baseline release; K02 release blocked (`Queued`, Green at 0, no `FailedCreate`); K03 quota restored and release approved automatically; K04 promotion held, then resumed; K05 failed rollout and rollback; K06a mid-rollout revision that does not fit (records KI-3); K06b mid-rollout revision refused for storage and aborted; K07 storage conflict in enforce mode; K08 the same in audit mode. Details: [phase-d-closure.md](phase-d-closure.md) §2.
 
-**Pending for the release-candidate commit** (needs the branch on GitHub, which needs the owner's approval to push): the Tests and Lint workflows and a manual run of the Kind e2e workflow (`suite: all`), so that real-cluster evidence exists for the exact dependency set being released.
+**Release-candidate commit:** the Tests, Lint, [release validation](../.github/workflows/release-validation.yml) (documentation and configuration, vulnerability scans, the quick start as written) and Kind e2e workflows run on it. Their run IDs and results are recorded on the release pull request and in the GitHub release, not in this file, because a commit cannot contain the result of its own CI run.
 
 ## 5. Traceability
 

@@ -15,6 +15,17 @@
 | **Installation** | from source only; no published image and no Helm chart in this release ([quick start](docs/quickstart.md)) |
 | **Licence** | no open-source licence is granted; see [NOTICE.md](NOTICE.md) |
 
+> **Experimental. For isolated technical evaluation only: do not install this release in production, or in a shared or untrusted cluster.**
+>
+> - The gate is **not authenticated**.
+> - No gate **NetworkPolicy** is included.
+> - There is **no mid-rollout revision locking**.
+> - Reservations are **logical**; they are not enforced Kubernetes quota reservations.
+> - **Unmanaged workloads can consume reserved capacity.**
+> - Persistent storage validation does **not** guarantee application-level data integrity.
+>
+> Details: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 ## The problem
 
 A Blue/Green release briefly runs two copies of an application. In a namespace with a `ResourceQuota`, Flagger scales up the new copy (Green) without knowing whether it fits:
@@ -53,7 +64,7 @@ More diagrams (release lifecycle, protection comparison, storage checks): [docs/
 
 ## Measured result
 
-Production HPA under real load, Flagger 1.45.0 alone versus Flagger with CapacityOps. One run per case on a one-node Kind cluster in GitHub Actions: run [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), commit `d512ee1`, whose code is identical to this release's.
+Production HPA under real load, Flagger 1.45.0 alone versus Flagger with CapacityOps. One run per case on a one-node Kind cluster in GitHub Actions: run [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), commit `d512ee1`. These figures were measured on that commit. The release has the same operator source code but newer dependencies.
 
 | | Flagger alone | Flagger + CapacityOps |
 |---|---|---|
@@ -83,9 +94,27 @@ In this scenario, time below the desired replica count fell by about 95.8% and q
 
 **Not in this release**: Helm chart, published container image, admission-level revision locking, gate authentication, gate NetworkPolicy, break-glass grants, high availability, metrics contract. Some of these exist on an unmerged development branch; none of them are part of v1.0.0-alpha.1. See the [roadmap](ROADMAP.md).
 
-## Try it
+## Install from source
 
-The steps CI uses are written up in [docs/quickstart.md](docs/quickstart.md): build from source, run on a disposable Kind cluster, and walk through a blocked release and its automatic recovery. The quickest way to see real evidence is to fork the repository and run the **Kind e2e** workflow; it needs no cluster of your own.
+On a disposable Kind cluster only. There is no published image and no Helm chart.
+
+```bash
+git clone https://github.com/arikle-mishmipa/capacityops.git && cd capacityops
+git checkout v1.0.0-alpha.1                    # before the tag exists: release/v1.0.0-alpha.1
+./lab/kind/up.sh                                   # one-node Kind cluster and Flagger 1.45.0
+export KUBECONFIG="$PWD/lab/kind/out/kubeconfig"
+docker build -t capacityops:dev .
+kind load docker-image capacityops:dev --name capacityops
+make kustomize
+bin/kustomize build config/default \
+  | sed 's#image: controller:latest#image: capacityops:dev#' \
+  | kubectl apply --server-side -f -
+kubectl -n capacityops-system rollout status deploy/capacityops-controller-manager --timeout=180s
+```
+
+[docs/quickstart.md](docs/quickstart.md) continues from here with prerequisites, a blocked release, its automatic recovery and cleanup. To see the evidence without a cluster of your own, fork the repository and run the **Kind e2e** workflow.
+
+## Configure
 
 A minimal policy:
 

@@ -1,6 +1,15 @@
 # CapacityOps v1.0.0-alpha.1 | First Public Technical Preview
 
-> **Experimental software. Not recommended for production use.** This is a technical preview for evaluation on disposable clusters. There is no support commitment, and APIs (`v1alpha1`) may change incompatibly in later releases.
+> **Experimental. For isolated technical evaluation only: do not install this release in production, or in a shared or untrusted cluster.**
+>
+> - The gate is **not authenticated**.
+> - No gate **NetworkPolicy** is included.
+> - There is **no mid-rollout revision locking**.
+> - Reservations are **logical**; they are not enforced Kubernetes quota reservations.
+> - **Unmanaged workloads can consume reserved capacity.**
+> - Persistent storage validation does **not** guarantee application-level data integrity.
+>
+> There is no support commitment, and the `v1alpha1` APIs may change incompatibly in later releases.
 
 ## Overview
 
@@ -24,7 +33,7 @@ Not included: Helm chart, published container images, admission-level revision l
 
 ## Measured result
 
-Production HPA under real load on Kind, Flagger 1.45.0 alone versus with CapacityOps (one run per case; CI run 49137342338, commit `d512ee1`, operator code identical to this release's baseline):
+Production HPA under real load on Kind, Flagger 1.45.0 alone versus with CapacityOps (one run per case; CI run 49137342338, commit `d512ee1`; measured on that commit, which has the same operator source code as this release but older dependencies):
 
 | | Flagger alone | With CapacityOps |
 |---|---|---|
@@ -41,7 +50,7 @@ Tested: Kubernetes 1.34.0 (Kind) and a 1.37.0 API server (envtest); Flagger 1.45
 
 ## Installation
 
-From source only: build the image, load it into a disposable Kind cluster and apply the Kustomize manifests ([docs/quickstart.md](../../quickstart.md)). No image is published and there is no Helm chart.
+From source only, on a disposable cluster: build the image, load it into a disposable Kind cluster and apply the Kustomize manifests ([docs/quickstart.md](../../quickstart.md)). No image is published and there is no Helm chart.
 
 ## Security model
 

@@ -11,6 +11,7 @@ Nothing yet.
 **First Public Technical Preview.** Experimental; not recommended for production use. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
 
 ### Added
+- A release validation workflow: documentation and configuration checks, vulnerability scans of the source and the built binary, and the quick start executed as written on a GitHub-hosted runner.
 - `CapacityPolicy` (cluster-scoped) and `ReleaseRequest` (namespaced) CRDs, API version `capacity.capacityops.io/v1alpha1`, with schema validation, defaults, conditions and printer columns.
 - Pure, deterministic capacity engine (`internal/capacity`): per-pod quota charge including init containers, sidecars, pod overhead and LimitRange defaults; CPU, memory, ephemeral storage, pod count, requests and limits; every overlapping `ResourceQuota` evaluated separately; quota scopes; Green, promotion, rollback and cleanup stages; fail-closed `Unknown` and `Unsupported` outcomes. Compared with the real kube-apiserver quota admission chain in envtest.
 - Production HPA headroom policies: `NextScaleUp` (default), `MaxReplicas`, `FixedReplicas`, `Percentage`.

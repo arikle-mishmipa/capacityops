@@ -18,7 +18,7 @@ Prepares **v1.0.0-alpha.1, the First Public Technical Preview**, from `main` at 
 - `make test-race` PASS, 0 data races
 - `make lint` PASS, 0 issues; `make build` PASS
 - `govulncheck -mode=binary bin/manager`: 0 vulnerabilities affecting the code
-- Kind e2e on this branch: RUN_ID (to be recorded before merge)
+- CI, vulnerability scan, quick start and Kind e2e on the head commit: see "Release-candidate validation" below
 
 ## Documentation
 

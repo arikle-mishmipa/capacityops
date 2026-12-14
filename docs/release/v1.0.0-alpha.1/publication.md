@@ -19,10 +19,11 @@
 |---|---|---|
 | 1 | Owner reviews the release-readiness report and the branch | owner |
 | 2 | Push the branch; Tests and Lint pass on it | owner approves push |
-| 3 | Run Kind e2e (`suite: all`) on the branch; gate scenarios 44/44 and HPA experiment 9/9 | must pass |
-| 4 | Record the run IDs in `docs/test-results.md` §4 (documentation-only commit) | |
+| 3 | Run Kind e2e (`suite: all`) on the branch; gate scenarios 44/44 and HPA experiment 9/9. The release validation workflow (documentation, vulnerability scans, quick start) runs on push | must pass |
+| 4 | Record the commit and run IDs in the pull request description (not in a file: a commit cannot contain its own CI result) | |
 | 5 | Open the release pull request; CI passes | owner approves PR |
 | 6 | Owner approves the merge; merge with a merge commit | owner |
+| 6a | **Validate the release commit**: Tests, Lint and release validation run on the push to `main`; run Kind e2e on `main` by hand. All must pass before tagging | must pass |
 | 7 | Apply repository settings (§4) | owner approves |
 | 8 | Create labels, milestones and issues (§5) | owner approves |
 | 9 | Tag the merge commit, create the draft pre-release with notes and assets (§6) | owner approves |
@@ -51,6 +52,10 @@ gh pr create --base main --head release/v1.0.0-alpha.1 \
 gh pr merge <pr-number> --merge
 git fetch origin && git switch main && git pull --ff-only
 git log --oneline -1          # this is the release commit
+
+# 6a. validate that exact commit before tagging it
+gh workflow run kind-e2e.yml --ref main -f suite=all
+gh run list --branch main --commit "$(git rev-parse HEAD)"   # all four workflows must succeed
 ```
 
 ## 4. Repository settings (recommendations)

@@ -20,7 +20,9 @@ OWN_MODULE = "github.com/arikle-mishmipa/capacityops"
 
 
 def go(*args):
-    return subprocess.run(["go", *args], check=True, capture_output=True, text=True).stdout
+    # The released target is Linux: list what a Linux build links, on any host.
+    env = dict(os.environ, GOOS="linux", CGO_ENABLED="0")
+    return subprocess.run(["go", *args], check=True, capture_output=True, text=True, env=env).stdout
 
 
 def classify(text):
@@ -88,7 +90,8 @@ def main():
     out.write("The CapacityOps manager binary (`cmd/`) links the third-party Go modules below and the Go standard library. "
               "Each keeps its own licence; nothing here changes those licences or grants rights in CapacityOps itself (see [NOTICE.md](NOTICE.md)). "
               "Licence types are detected from each module's licence file and were reviewed by hand for this release; this is not legal advice.\n\n")
-    out.write(f"Generated for {goversion} from `go list -deps ./cmd/`: {len(mods)} modules plus the standard library.\n\n")
+    out.write(f"Generated for {goversion} from `go list -deps ./cmd/` (GOOS=linux): {len(mods)} modules plus the standard library ({len(mods) + 1} rows below). "
+              "A Linux amd64 and a Linux arm64 build link the same modules.\n\n")
     counts = {}
     for r in rows:
         counts[r[2]] = counts.get(r[2], 0) + 1
