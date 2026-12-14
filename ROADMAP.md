@@ -4,7 +4,7 @@ This roadmap lists intended releases and their exit criteria. **It sets no dates
 
 | Release | Theme | Status |
 |---|---|---|
-| v1.0.0-alpha.1 | First public technical preview: capacity engine, reservation ledger, Flagger Blue/Green gate, storage preflight | release candidate |
+| v1.0.0-alpha.1 | First public technical preview: capacity engine, reservation ledger, Flagger Blue/Green gate, storage preflight | pre-release; published once on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases) |
 | v1.0.0-alpha.2 | Safety and reliability stabilization | planned |
 | v1.0.0-beta.1 | Observability and comprehensive regression | planned |
 | v1.0.0-rc.1 | Realistic platform and cloud validation | planned |
@@ -28,7 +28,7 @@ Exit criteria: each item verified on Kind in GitHub Actions against the release 
 
 - Prometheus-compatible metrics with a bounded-cardinality contract (decisions, reasons, queue length, reserved quantities, gate latency, conflicts); no labels with release IDs or commit hashes. No dashboards are shipped.
 - End-to-end automation of the T01–T25 regression matrix on Kind where Kind can show it.
-- Published, signed images and provenance, subject to the owner's approval.
+- Published, signed images and provenance, subject to the owner's approval. **Requirement before any image is distributed:** the image contains `NOTICE.md` and `THIRD_PARTY_NOTICES.md` (today's Dockerfile does not copy them).
 
 ## v1.0.0-rc.1: realistic platform and cloud validation
 

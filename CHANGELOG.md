@@ -6,7 +6,9 @@ All notable changes to CapacityOps are recorded here. The format follows [Keep a
 
 Nothing yet.
 
-## [1.0.0-alpha.1] - unreleased (release candidate)
+## [1.0.0-alpha.1] - pre-release
+
+Published only when the GitHub release for tag `v1.0.0-alpha.1` exists on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases); until then this version is a release candidate.
 
 **First Public Technical Preview.** Experimental; not recommended for production use. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
 

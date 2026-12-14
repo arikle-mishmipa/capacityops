@@ -8,7 +8,7 @@ Every result below was executed; each states where and on which code. "envtest" 
 |---|---|---|
 | `6633f85` | `main`: Phase D merged (the release baseline) | CI Tests and Lint passed (runs 49149744668, 49149744697) |
 | `d512ee1` | Same operator code as `6633f85`; later commits changed documentation only | Kind run 49137342338: gate scenarios 44/44, HPA experiment 9/9 |
-| release candidate | `6633f85` plus security dependency updates (Go 1.27.5, patched modules; no code change) and release documentation | local regression below (§2); vulnerability scans (§3); CI and Kind runs on the exact commit are recorded on the release pull request (§4) |
+| `1a05eca` | Release candidate: `6633f85` plus security dependency updates (Go 1.27.5, patched modules; no operator code change) and release documentation | local regression (§2); vulnerability scans (§3); CI and Kind runs (§4) |
 
 ## 2. Local regression on the release candidate
 
@@ -70,14 +70,25 @@ Remediation: Go toolchain 1.27.5; `golang.org/x/net` v0.64.0, `google.golang.org
 
 ## 4. Real-cluster evidence
 
+### Release candidate, commit `1a05eca93172c0822dde1759c9351ffb8cb7d214`
+
+| Run | Workflow | Result |
+|---|---|---|
+| [49328448896](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328448896) | Tests (`make test`; lab guard 57/57) | PASS |
+| [49328448805](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328448805) | Lint | PASS |
+| [49328448717](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328448717) | Release validation: documentation and configuration; vulnerability scans (`govulncheck` v1.11.0, source and built binary: 0 affecting the code, GO-2026-6094 present and not called); quick start as written, 28/28 assertions | PASS |
+| [49328449886](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328449886) | Kind: gate scenarios 44/44 assertions; production HPA experiment 9/9 | PASS |
+
+The commits after it change documentation, release tooling and CI job names only. The release commit (the merge into `main`) is validated again; those run IDs are recorded on [pull request #2](https://github.com/arikle-mishmipa/capacityops/pull/2) and in the GitHub release, because a commit cannot contain the result of its own CI run.
+
+### Earlier Phase D evidence
+
 | Run | Commit | Scope | Result |
 |---|---|---|---|
 | [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338) | `d512ee1` | Kind: gate scenarios K01–K08 (44 assertions) and the production HPA experiment (9 assertions) | PASS 44/44 and 9/9 |
 | 49129638036, 49127855968 | `491ac82`, `87e1c91` | Kind gate scenarios on earlier Phase D commits | PASS 44/44 |
 
 The gate scenarios: K01 baseline release; K02 release blocked (`Queued`, Green at 0, no `FailedCreate`); K03 quota restored and release approved automatically; K04 promotion held, then resumed; K05 failed rollout and rollback; K06a mid-rollout revision that does not fit (records KI-3); K06b mid-rollout revision refused for storage and aborted; K07 storage conflict in enforce mode; K08 the same in audit mode. Details: [phase-d-closure.md](phase-d-closure.md) §2.
-
-**Release-candidate commit:** the Tests, Lint, [release validation](../.github/workflows/release-validation.yml) (documentation and configuration, vulnerability scans, the quick start as written) and Kind e2e workflows run on it. Their run IDs and results are recorded on the release pull request and in the GitHub release, not in this file, because a commit cannot contain the result of its own CI run.
 
 ## 5. Traceability
 

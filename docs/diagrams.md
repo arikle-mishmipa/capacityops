@@ -119,7 +119,7 @@ sequenceDiagram
   Q-->>F: admitted: 200m of 250m used
   H->>Q: load arrives, create 3 production pods
   Q-->>H: 1 admitted, 2 refused (exceeded quota)
-  Note over H: production stuck at 3 of 5 for 120 s,<br/>16 FailedCreate, release fails
+  Note over H: production stuck at 3 of 5 for 115 s,<br/>16 FailedCreate, release fails
 ```
 
 ```mermaid

@@ -4,14 +4,16 @@ Measured evidence for **v1.0.0-alpha.1**. Every number here comes from a recorde
 
 ## 1. Production HPA under quota: Flagger alone versus Flagger with CapacityOps
 
-### Source
+### Source (primary evidence: the release candidate)
 
 | | |
 |---|---|
-| CI run | [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), job "Production HPA, Flagger alone vs with CapacityOps" |
-| Tested commit | `d512ee1`. Its operator code is identical to this release's `main` baseline `6633f85` (the commits between them changed documentation only). The release candidate updates Go dependencies for security fixes; see [test-results.md](test-results.md) §4. The figures below were measured on `d512ee1`, not on the release commit |
-| Evidence | artifact `kind-hpa-evidence`: `hpa/summary.md`, one CSV sample every 5 s per case, the load generator's JSON reports, snapshots and Events (GitHub keeps artifacts for 14 days; the numbers are also recorded in [phase-d-closure.md](phase-d-closure.md) §4) |
+| CI run | [49328449886](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328449886), job "Production HPA, Flagger alone vs with CapacityOps", 2026-12-14 |
+| Tested commit | `1a05eca93172c0822dde1759c9351ffb8cb7d214`. The commits after it up to the release commit change documentation, release tooling and CI job names only |
+| Evidence | artifact `kind-hpa-evidence`: `hpa/summary.md`, one CSV sample every 5 s per case, the load generator's JSON reports, snapshots and Events. GitHub deletes artifacts 14 days after the run; the figures are recorded here |
 | Script | [`tests/kind/hpa.sh`](../tests/kind/hpa.sh), report [`tests/kind/hpa_report.py`](../tests/kind/hpa_report.py) |
+
+An earlier run of the same experiment is kept below as [historical evidence](#historical-run-before-the-dependency-update).
 
 ### Environment
 
@@ -40,27 +42,41 @@ This is real HPA scaling driven by CPU load, not manual scaling.
 |---|---|---|
 | Production HPA desired replicas (max) | 5 | 5 |
 | Production available replicas (max) | **3** | **5** |
-| Seconds with production below its HPA's desired count | **120** | **5** (one sample interval) |
+| Seconds with production below its HPA's desired count | **115** | **5** (one sample interval) |
 | Green replicas (max) | 2, during the load | 0 during the load; 2 after the quota raise |
 | Pod creations refused by quota (`FailedCreate`) | **16**, all production pods | **0** |
-| HTTP requests (all four 30 s segments) | 299,904 | 298,751 |
+| HTTP requests (all four 30 s segments) | 292,848 | 295,217 |
 | HTTP errors | 0 (0.0%) | 0 (0.0%) |
-| Latency p50 / p90 / p99, worst 30 s segment | 0.6 / 1.5 / 38.8 ms | 0.7 / 24.0 / 96.4 ms |
-| Release outcome | Flagger failed the release after 169 s | queued, then approved, promoted and completed; 384 s from the release, 190 s after the quota raise |
+| Latency p50 / p90 / p99, worst 30 s segment | 0.7 / 13.6 / 98.5 ms | 0.8 / 51.3 / 96.5 ms |
+| Release outcome | Flagger failed the release after 171 s | queued, then promoted and completed; 382 s from the release, 187 s after the quota raise |
 
-**Correction.** The summary that run produced counted 224,928 and 223,775 requests. `kubectl logs` had interleaved a fortio message into the JSON of one load segment in each case, and the report script dropped that segment without saying so. The request totals above, and the latency rows, are recomputed from all four segments of each case using the same raw logs from the run's `kind-hpa-evidence` artifact. Errors stay at zero and latency is unchanged; the production replica and quota figures never came from those logs. The script now removes the message and fails on any segment it cannot read.
-
-Derived figures for this scenario:
-- Time below the desired replica count: 120 s → 5 s, a reduction of about **95.8%** ((120 − 5) / 120).
+Derived figures for this run:
+- Time below the desired replica count: 115 s → 5 s, a reduction of about **95.7%** ((115 − 5) / 115).
 - Quota-refused pod creations: 16 → 0, a reduction of **100%**.
+
+### Historical run, before the dependency update
+
+Run [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), commit `d512ee1`, same environment and method. Its operator source code is the same as this release's; its Go dependencies are older. It is a separate experiment and its figures are not combined with the ones above.
+
+| Measurement | A: Flagger alone | B: Flagger + CapacityOps |
+|---|---|---|
+| Production available replicas (max; HPA wanted 5) | 3 | 5 |
+| Seconds below the desired count | 120 | 5 (about 95.8% less) |
+| Pod creations refused by quota | 16 | 0 |
+| HTTP requests (all four 30 s segments) | 299,904 | 298,751 |
+| HTTP errors | 0 | 0 |
+| Latency p50 / p90 / p99, worst 30 s segment | 0.6 / 1.5 / 38.8 ms | 0.7 / 24.0 / 96.4 ms |
+| Release outcome | failed after 169 s | completed after 384 s |
+
+**Correction.** The summary that run produced counted 224,928 and 223,775 requests. `kubectl logs` had interleaved a fortio message into the JSON of one load segment in each case, and the report script dropped that segment without saying so. The request totals and latency above are recomputed from all four segments of each case using the run's raw logs. Errors stay at zero and latency is unchanged; the replica and quota figures never came from those logs. The script now removes the message and fails on any segment it cannot read.
 
 ### Interpretation and limits
 
 - The measured benefit is **production scaling capacity under quota**: with CapacityOps, production reached its HPA target and no pod creation was refused. The cost is **release delay**: the release waited until capacity existed.
 - **No effect on errors or user-visible availability is claimed.** Both cases served every request without an HTTP error.
-- **Latency is not evidence either way.** All pods share one node's CPUs, so more replicas add no CPU. Case B's worst segment is the one in which the HPA scaled from 2 to 5 at 184% utilization; its other segments matched case A's.
-- One run per case on one node. It shows behaviour, not statistics. It does not predict results for other workloads, quota shapes, clusters or production environments.
-- An earlier attempt (run 49133355275) was miscalibrated: its baseline never starved production. The experiment was recalibrated in `d512ee1`; the operator was not changed.
+- **Latency is not evidence either way.** All pods share one node's CPUs, so more replicas add no CPU, and the worst-segment figures differ widely between the two runs even for the same case (p90 of case A: 1.5 ms and 13.6 ms).
+- Each run is one trial per case on one node. It shows behaviour, not statistics. It does not predict results for other workloads, quota shapes, clusters or production environments.
+- An earlier attempt (run 49133355275) was miscalibrated: its baseline never starved production. The experiment was recalibrated in `d512ee1`; the operator was not changed. Run 49319421456 on this release branch gave 115 s and 5 s, 16 and 0, but its report had the dropped-segment fault, so it is not used.
 
 ### Reproduce
 

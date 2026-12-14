@@ -33,16 +33,18 @@ Not included: Helm chart, published container images, admission-level revision l
 
 ## Measured result
 
-Production HPA under real load on Kind, Flagger 1.45.0 alone versus with CapacityOps (one run per case; CI run 49137342338, commit `d512ee1`; measured on that commit, which has the same operator source code as this release but older dependencies):
+Production HPA under real load on Kind, Flagger 1.45.0 alone versus with CapacityOps. One trial per case; CI run [49328449886](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328449886), tested commit `1a05eca93172c0822dde1759c9351ffb8cb7d214`:
 
 | | Flagger alone | With CapacityOps |
 |---|---|---|
 | Production replicas available (HPA wanted 5) | 3 | 5 |
-| Seconds below the desired count | 120 | 5 |
+| Seconds below the desired count | 115 | 5 |
 | Pod creations refused by quota | 16 | 0 |
 | HTTP errors | 0 | 0 |
 
-In this scenario, time below the desired replica count fell by about 95.8% and quota refusals by 100%. No effect on HTTP errors or availability is claimed. The cost is release delay. Method and limits: [docs/benchmarks.md](../../benchmarks.md).
+In this scenario, time below the desired replica count fell by about 95.7% and quota refusals by 100%. No effect on HTTP errors or availability is claimed. The cost is release delay.
+
+Historical evidence, a separate run on `d512ee1` (same operator code, older dependencies; CI run 49137342338): 3 versus 5 replicas, 120 s versus 5 s (about 95.8%), 16 versus 0 refusals, zero errors in 299,904 and 298,751 requests. Those request totals are corrected: the run's own summary had dropped one load segment per case. Method and limits of both: [docs/benchmarks.md](../../benchmarks.md).
 
 ## Supported environments
 

@@ -59,7 +59,7 @@ cd capacityops
 git checkout v1.0.0-alpha.1
 ```
 
-Before the tag is published, use `git checkout release/v1.0.0-alpha.1` instead.
+If the tag does not exist yet, skip the checkout and stay on `main`.
 
 ### 2. Create the cluster and install Flagger
 

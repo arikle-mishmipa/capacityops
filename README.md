@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | **Project status** | Experimental, **not recommended for production use** |
-| **Release** | `v1.0.0-alpha.1`, a technical preview (pre-release) |
+| **Release** | `v1.0.0-alpha.1`, a technical preview (pre-release). It is published when it appears on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases); until then it is a release candidate |
 | **Tested with** | Kubernetes 1.34 (Kind, GitHub Actions) and a 1.37 API server (envtest); Flagger 1.45.0, Blue/Green, `provider: kubernetes`. Other versions are untested ([compatibility](docs/compatibility.md)) |
 | **Installation** | from source only; no published image and no Helm chart in this release ([quick start](docs/quickstart.md)) |
 | **Licence** | no open-source licence is granted; see [NOTICE.md](NOTICE.md) |
@@ -64,17 +64,17 @@ More diagrams (release lifecycle, protection comparison, storage checks): [docs/
 
 ## Measured result
 
-Production HPA under real load, Flagger 1.45.0 alone versus Flagger with CapacityOps. One run per case on a one-node Kind cluster in GitHub Actions: run [49137342338](https://github.com/arikle-mishmipa/capacityops/actions/runs/49137342338), commit `d512ee1`. These figures were measured on that commit. The release has the same operator source code but newer dependencies.
+Production HPA under real load, Flagger 1.45.0 alone versus Flagger with CapacityOps. One trial per case on a one-node Kind cluster in GitHub Actions: run [49328449886](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328449886), tested commit `1a05eca93172c0822dde1759c9351ffb8cb7d214`.
 
 | | Flagger alone | Flagger + CapacityOps |
 |---|---|---|
 | Production replicas available (HPA wanted 5) | 3 | **5** |
-| Seconds production was below the HPA's desired count | 120 | **5** (one sample interval) |
+| Seconds production was below the HPA's desired count | 115 | **5** (one sample interval) |
 | Pod creations refused by quota | 16 | **0** |
 | HTTP errors | 0 | 0 |
 | Release outcome | Flagger failed the release | release queued, then promoted after the quota was raised |
 
-In this scenario, time below the desired replica count fell by about 95.8% and quota-refused pod creations by 100%. HTTP errors were zero in both cases, so this experiment shows **no** effect on errors or availability as users see it. Its cost is release delay: the release waited until capacity existed. The setup, method and limits are in [docs/benchmarks.md](docs/benchmarks.md).
+In this scenario, time below the desired replica count fell by about 95.7% and quota-refused pod creations by 100%. HTTP errors were zero in both cases, so this experiment shows **no** effect on errors or availability as users see it. Its cost is release delay: the release waited until capacity existed. An earlier run on a commit with older dependencies measured 120 s versus 5 s. Setup, method, both runs and their limits: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Capabilities in this release
 
@@ -100,7 +100,7 @@ On a disposable Kind cluster only. There is no published image and no Helm chart
 
 ```bash
 git clone https://github.com/arikle-mishmipa/capacityops.git && cd capacityops
-git checkout v1.0.0-alpha.1                    # before the tag exists: release/v1.0.0-alpha.1
+git checkout v1.0.0-alpha.1                    # if the tag does not exist yet, stay on main
 ./lab/kind/up.sh                                   # one-node Kind cluster and Flagger 1.45.0
 export KUBECONFIG="$PWD/lab/kind/out/kubeconfig"
 docker build -t capacityops:dev .
