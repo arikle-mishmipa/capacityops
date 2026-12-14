@@ -1,6 +1,15 @@
 # CapacityOps project status
 
-Last updated: 2026-12-13 · Current phase: **Phase D closed ([closure report](docs/phase-d-closure.md)); Phase E approved and in progress on `feature/phase-e`**
+Last updated: 2026-12-14 · Current phase: **v1.0.0-alpha.1 release preparation** on `release/v1.0.0-alpha.1` (from `main` at `6633f85`, Phase D). Phase D closed ([closure report](docs/phase-d-closure.md)). Phase E is implemented on the unmerged branch `feature/phase-e`, awaiting the owner's merge decision; it is **not** part of v1.0.0-alpha.1.
+
+### v1.0.0-alpha.1 release (2026-12-14)
+- **State:** release candidate, delivered by [pull request #2](https://github.com/arikle-mishmipa/capacityops/pull/2). It is published only once the GitHub release for tag `v1.0.0-alpha.1` exists. Publishing, the tag, repository settings, labels, milestones and issues each need the owner's approval ([publication procedure](docs/release/v1.0.0-alpha.1/publication.md)).
+- **Scope:** Phase D capabilities only. Excluded: everything from Phase E (revision lock, Helm chart, gate authentication and NetworkPolicy, break-glass, HA, multi-arch images).
+- **Security update:** Go 1.27.5 and patched `x/net`, `grpc`, `x/text`, OpenTelemetry. `govulncheck`: 14 reachable findings in the baseline → 0 (one `cel-go` finding present and not called).
+- **Validated commit:** `1a05eca93172c0822dde1759c9351ffb8cb7d214`: Tests (run 49328448896), Lint (49328448805), release validation (49328448717: documentation, vulnerability scans, quick start 28/28), Kind e2e (49328449886: gate 44/44, HPA 9/9). The merge commit is validated again; see the pull request.
+- **Benchmark (run 49328449886):** 3 vs 5 production replicas, 115 s vs 5 s below the HPA target (about 95.7%), 16 vs 0 refused pods, zero HTTP errors.
+- **Fixed during validation:** `govulncheck` v1.1.4 crashed on Linux (now v1.11.0); the HPA report silently dropped load segments (published totals corrected); the direct-request example did not demonstrate approval.
+- **Licensing:** ownership statement approved; no open-source licence for original code; Kubebuilder scaffolding treated as Apache-2.0. **Required before any image distribution:** notices inside the image.
 
 CapacityOps protects **Flagger-managed Blue/Green releases** in enforce mode. A release that does not fit, or that would share persistent storage unsafely, is held before Green is scaled up, and a promotion that no longer fits is held. This was verified on Kind with real Flagger. It does **not** protect anything outside that path: it has no admission enforcement yet, its reservations are logical and hold no Kubernetes quota, and a mid-rollout revision that does not fit cannot be stopped (D36). See the Phase D limitations.
 
@@ -15,8 +24,8 @@ After Phase 1, the [architecture review](docs/reviews/architecture-review-2026-1
 | A | Architecture review, test-safety fixes, decisions recorded | ✅ Complete |
 | B (2) | CRD contract corrections + pure capacity engine, checked against envtest admission | ✅ Complete |
 | C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ✅ Complete |
-| D (3) | Flagger gate and lifecycle, storage preflight (Kind in CI) | ✅ Complete (branch `feature/phase-d`) |
-| E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ⏳ |
+| D (3) | Flagger gate and lifecycle, storage preflight (Kind in CI) | ✅ Complete, merged to `main` (PR #1); basis of v1.0.0-alpha.1 |
+| E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | implemented on `feature/phase-e`, not merged |
 | F (6) | Observability, all of T01–T25 automated, Experiments B/C | ⏳ |
 | G (7–8) | Integration lab, GKE (approval and cost first), publication | ⏳ |
 

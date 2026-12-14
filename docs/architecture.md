@@ -635,7 +635,7 @@ No create, delete, update, patch or scale on pods, Deployments, ReplicaSets, Sta
 | D4 | Scoped quotas → Unsupported in v1alpha1. **Revised by D16** | Correctness over coverage; fail-closed in enforce |
 | D5 | No pod watch; quota `status.used` + periodic requeue | Low memory on small clusters |
 | D6 | Policy conflict → Unsupported. **Revised by D15** (one policy per namespace) | Avoids implicit precedence rules |
-| D7 | Go toolchain pinned to 1.27.4 (`go 1.26.0` minimum); golangci-lint v2.15.0 | v2.13.1 cannot read Go 1.27 export data |
+| D7 | Go toolchain pinned to 1.27.4 (`go 1.26.0` minimum); golangci-lint v2.15.0. Toolchain raised to 1.27.5 for v1.0.0-alpha.1 (standard-library security fixes) | v2.13.1 cannot read Go 1.27 export data; govulncheck findings in Go 1.27.4 |
 | D8 | Own revision hash, not Flagger's checksum. **Refined by D20** | The gate checksum identifies the previous revision (E1) |
 | D9 | `S = N_p × P_new`; `N_g` = HPA `maxReplicas` when autoscaled. **Revised by D14:** `S` kept; `N_g` is Green's actual starting replica count | Measured peaks; refusals cause long backoff |
 

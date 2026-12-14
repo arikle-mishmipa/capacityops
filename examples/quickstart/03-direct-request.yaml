@@ -1,0 +1,62 @@
+# A ReleaseRequest submitted by hand, without Flagger. "web" is production;
+# "web-green" holds the new pod template and stays at 0 replicas until the
+# request is approved. CapacityOps evaluates and reserves; nothing enforces the
+# answer on the Deployment (advisory).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop-direct
+  labels:
+    capacityops.io/governed: "true"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: compute, namespace: shop-direct}
+spec:
+  hard: {requests.cpu: "1", requests.memory: 1Gi, limits.cpu: "4", limits.memory: 2Gi, pods: "10"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop-direct}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: web
+          image: ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
+          env: [{name: PODINFO_UI_MESSAGE, value: "v1"}]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web-green, namespace: shop-direct}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: web-green}}
+  template:
+    metadata: {labels: {app: web-green}}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: web
+          image: ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
+          env: [{name: PODINFO_UI_MESSAGE, value: "v2"}]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: capacity.capacityops.io/v1alpha1
+kind: ReleaseRequest
+metadata: {name: web-manual, namespace: shop-direct}
+spec:
+  target: {name: web-green}
+  baseline: {name: web}
+  replicas: 1          # how many Green replicas will be started
+  revision: "v2"
+  strategy: BlueGreen

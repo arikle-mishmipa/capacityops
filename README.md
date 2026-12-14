@@ -1,185 +1,185 @@
 # CapacityOps
 
-> **Status: early development (roadmap Phase D of A–G complete, on branch `feature/phase-d`).** CapacityOps now gates Flagger Blue/Green releases: in enforce mode a release that does not fit the namespace quota, or that would share persistent storage unsafely, is held before Green is scaled up, and it proceeds automatically when capacity returns. This was verified on Kind with real Flagger in GitHub Actions. Admission enforcement and the Helm chart are **not implemented yet**, reservations are logical (they hold no Kubernetes quota), and a revision pushed mid-rollout that does not fit cannot be stopped. So CapacityOps protects only releases that go through the Flagger gate. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for what works and what has been tested.
+**Predictive capacity protection for Kubernetes Blue/Green releases.** CapacityOps holds a managed release back when the namespace quota cannot hold it *and* the headroom that production needs to scale.
 
-CapacityOps is a lightweight Kubernetes operator that stops progressive-delivery rollouts from **starting** when the namespace `ResourceQuota` cannot hold them. It also protects the capacity that existing production workloads need to scale out.
+**CapacityOps v1.0.0-alpha.1 | First Public Technical Preview**
+
+[![Tests](https://github.com/arikle-mishmipa/capacityops/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/arikle-mishmipa/capacityops/actions/workflows/test.yml?query=branch%3Amain)
+[![Lint](https://github.com/arikle-mishmipa/capacityops/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/arikle-mishmipa/capacityops/actions/workflows/lint.yml?query=branch%3Amain)
+
+| | |
+|---|---|
+| **Project status** | Experimental, **not recommended for production use** |
+| **Release** | `v1.0.0-alpha.1`, a technical preview (pre-release). It is published when it appears on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases); until then it is a release candidate |
+| **Tested with** | Kubernetes 1.34 (Kind, GitHub Actions) and a 1.37 API server (envtest); Flagger 1.45.0, Blue/Green, `provider: kubernetes`. Other versions are untested ([compatibility](docs/compatibility.md)) |
+| **Installation** | from source only; no published image and no Helm chart in this release ([quick start](docs/quickstart.md)) |
+| **Licence** | no open-source licence is granted; see [NOTICE.md](NOTICE.md) |
+
+> **Experimental. For isolated technical evaluation only: do not install this release in production, or in a shared or untrusted cluster.**
+>
+> - The gate is **not authenticated**.
+> - No gate **NetworkPolicy** is included.
+> - There is **no mid-rollout revision locking**.
+> - Reservations are **logical**; they are not enforced Kubernetes quota reservations.
+> - **Unmanaged workloads can consume reserved capacity.**
+> - Persistent storage validation does **not** guarantee application-level data integrity.
+>
+> Details: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## The problem
 
-A Blue/Green rollout briefly runs two copies of an application. Under a namespace quota, Flagger scales up the Green deployment without knowing whether it fits. When it does not:
+A Blue/Green release briefly runs two copies of an application. In a namespace with a `ResourceQuota`, Flagger scales up the new copy (Green) without knowing whether it fits:
 
-- Green pods are rejected at admission (`exceeded quota`), and the rollout stalls until it times out.
-- Green pods that *were* admitted consume the quota the production HPA needs, so a release can degrade production.
+- If only part of Green fits, the admitted Green pods take the remaining quota and the release stalls until it times out.
+- While they hold that quota, the **production HPA cannot add pods**: quota admission refuses them, even under load.
 
-**PriorityClass and Cluster Autoscaler don't solve this.** Quota is enforced at API admission, before scheduling. Extra nodes never admit a pod that exceeds quota, and preemption only re-orders pods that were already admitted.
+Neither Kubernetes nor Flagger prevents this on its own:
 
-## The problem, measured
+- **`ResourceQuota`** refuses pods one at a time when they are created. It cannot say in advance whether a whole release, its promotion and production's next scale-up fit together.
+- **Flagger** checks metrics *after* Green is running. It has no notion of namespace quota.
+- **PriorityClass and Cluster Autoscaler** act on scheduling, after admission. Extra nodes never admit a pod that exceeds quota, and preemption only reorders pods that quota already admitted.
 
-Flagger 1.45.0 Blue/Green **without** CapacityOps, on Kind ([full results and evidence](docs/experiments/phase1/README.md)):
+## What CapacityOps does
 
-| Situation | What happened |
-|---|---|
-| Quota fits only part of Green | 2 of 3 Green pods created, quota full, rollout `Failed` after the 60s progress deadline |
-| Green leaves 1 pod free, production HPA wants 2 more | production **stuck at 3 of 4** and the rollout **frozen**: a deadlock |
-| Green leaves nothing free | production scale-up delayed from 2s to 84s |
-| Green fits, promotion does not | rollout `Failed`, **Green keeps running**, production can be left half-updated |
-
-A refusing `confirm-rollout` webhook held Green at zero for 240s with no rollback, and the rollout succeeded once approved. That is the hook CapacityOps will use. After-CapacityOps results do not exist yet.
-
-## How it works
+CapacityOps answers Flagger's `confirm-rollout` webhook. Before Green is scaled up, it computes the release's peak demand at every stage, adds the headroom production needs for its next HPA scale-up, and checks the total against every `ResourceQuota` in the namespace. If it fits, CapacityOps records a reservation and answers 200. Otherwise it queues the release with a readable reason and answers 403, and Flagger keeps waiting. When capacity returns, the release continues on its own.
 
 ```mermaid
-sequenceDiagram
-  participant F as Flagger
-  participant C as CapacityOps
-  participant K as Kubernetes API
-  F->>C: confirm-rollout (name, namespace, checksum)
-  C->>K: hash the target pod template = revision<br/>create/get ReleaseRequest
-  C->>K: read ResourceQuota, LimitRange, Deployments, Pods, HPAs
-  C->>C: peak demand = Green + new production pods,<br/>plus HPA headroom and other reservations
-  alt fits
-    C->>K: write reservation to the ledger (CAS), then Approved
-    C-->>F: 200, Flagger scales Green
-  else does not fit (enforce mode)
-    C->>K: Queued + human-readable reason
-    C-->>F: 403, Flagger stays Waiting and retries every interval
+flowchart LR
+  dev[Developer] --> git[Git repository]
+  git --> gitops[GitOps controller]
+  gitops -->|new revision| tgt[Target Deployment]
+  flagger[Flagger] -->|confirm-rollout / confirm-promotion / rollback| gate[CapacityOps gate]
+  subgraph CapacityOps
+    gate --> ctrl[ReleaseRequest controller]
+    ctrl --> engine[Capacity engine]
+    ctrl --> storage[Storage preflight]
+    ctrl --> ledger[(Reservation ledger<br/>CapacityPolicy.status)]
   end
+  engine -.reads.-> k8s[(Kubernetes API:<br/>ResourceQuota, LimitRange,<br/>Deployments, Pods, HPA, PVC/PV)]
+  storage -.reads.-> k8s
+  flagger -->|scales Green only after 200| tgt
 ```
 
-- Two CRDs: `CapacityPolicy` (cluster-scoped: namespace selector, audit/enforce mode, which resources to check, production HPA protection, whether promotion is reserved, concurrency, TTLs) and `ReleaseRequest` (namespaced: one per release revision, immutable after creation).
-- The engine charges pods exactly as quota admission does (sidecars, init containers, RuntimeClass overhead, LimitRange defaults, ephemeral storage, extended resources), evaluates every overlapping quota on its own, and checks every rollout stage: Green, promotion, rollback and cleanup. Anything it cannot model makes the answer `Unknown` or `Unsupported`, never `Fits`.
-- An approval means *quota admission would accept the pods*, not that the pods will be scheduled on a node.
-- Works without Flagger: submit a `ReleaseRequest` directly and wait for it to be `Approved`. With Flagger, the gate creates the request itself.
-- Storage preflight: a release whose pods would share a writable `ReadWriteOnce`, `ReadWriteOncePod` or `ReadWriteMany` volume with running pods (StatefulSet pods included) is queued in enforce mode and reported in audit mode. Storage that cannot be identified is `Unknown`, never safe.
-- Audit mode (the default) only reports and needs no gate webhook, so it can never hold a rollout. Enforce mode queues releases.
+More diagrams (release lifecycle, protection comparison, storage checks): [docs/diagrams.md](docs/diagrams.md).
 
-The full design, calculation formulas and decisions are in [docs/architecture.md](docs/architecture.md).
+## Measured result
 
-## Implemented vs planned
+Production HPA under real load, Flagger 1.45.0 alone versus Flagger with CapacityOps. One trial per case on a one-node Kind cluster in GitHub Actions: run [49328449886](https://github.com/arikle-mishmipa/capacityops/actions/runs/49328449886), tested commit `1a05eca93172c0822dde1759c9351ffb8cb7d214`.
 
-| Capability | Status |
+| | Flagger alone | Flagger + CapacityOps |
+|---|---|---|
+| Production replicas available (HPA wanted 5) | 3 | **5** |
+| Seconds production was below the HPA's desired count | 115 | **5** (one sample interval) |
+| Pod creations refused by quota | 16 | **0** |
+| HTTP errors | 0 | 0 |
+| Release outcome | Flagger failed the release | release queued, then promoted after the quota was raised |
+
+In this scenario, time below the desired replica count fell by about 95.7% and quota-refused pod creations by 100%. HTTP errors were zero in both cases, so this experiment shows **no** effect on errors or availability as users see it. Its cost is release delay: the release waited until capacity existed. An earlier run on a commit with older dependencies measured 120 s versus 5 s. Setup, method, both runs and their limits: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Capabilities in this release
+
+| Capability | Notes |
 |---|---|
-| CRD schemas, defaults, validation, printer columns | ✅ implemented and envtest-tested |
-| Capacity engine: per-pod charge, rollout stages, HPA protection modes, overlapping and scoped quotas, structured decisions, release identity | ✅ implemented (Phase B); unit-tested and compared with real quota admission in envtest |
-| Reservation ledger (compare-and-swap in `CapacityPolicy.status`), FIFO queue, expiry, revocation, crash recovery, controller for direct ReleaseRequests | ✅ implemented (Phase C); tested in envtest, including concurrent deciders and two running managers. Reservations are logical and do not hold quota |
-| Flagger gate (`confirm-rollout`, `confirm-promotion`, `rollback`) and Canary lifecycle: claim, completion, rollback, promoted-pod attribution | ✅ implemented (Phase D); tested in envtest with the Flagger v1.45.0 Canary CRD and on Kind with real Flagger in GitHub Actions |
-| Storage preflight: shared RWO/RWOP/RWX volumes between a release and running pods, by volume identity | ✅ implemented (Phase D), read-only, API-level only (no driver behaviour, no application data compatibility) |
-| Admission enforcement, HA, Helm chart, multi-arch image | 🛠 planned (Phase E) |
-| Metrics and the T01–T25 regression suite | 🛠 planned (Phase F) |
-| Kind lab and measurements of Flagger **without** CapacityOps | ✅ implemented and run (Phase 1) |
-| Experiments B and C **with** CapacityOps (Kind, GitHub Actions) | ✅ run in Phase D (see PROJECT_STATUS) |
-| GKE validation | 🛠 planned (Phase G) |
+| **Capacity engine** | Charges each pod as quota admission does: init containers, sidecars, pod overhead, LimitRange defaults, CPU, memory, ephemeral storage, pod count, requests and limits. Evaluates every overlapping quota separately. Compared with the real kube-apiserver quota admission in envtest. |
+| **Rollout stages** | Green, promotion, rollback and cleanup demand are computed; the peak is what must fit. |
+| **Production HPA headroom** | `NextScaleUp` (default; follows the HPA's real `behavior`), `MaxReplicas`, `FixedReplicas`, `Percentage`. |
+| **Reservation ledger** | Durable, in `CapacityPolicy.status`, written only by compare-and-swap on `resourceVersion`. Concurrent releases cannot be approved against the same capacity. |
+| **Queue** | FIFO per namespace, automatic re-evaluation when quota, usage or reservations change, queue timeout, approval expiry. |
+| **Flagger integration** | `confirm-rollout`, `confirm-promotion` and `rollback` webhooks; follows the Canary through promotion, failure and supersession, then releases the reservation. |
+| **Storage preflight** | Holds a release whose pods would share a writable RWO, RWOP or RWX volume with running pods, StatefulSet pods included; compares volume identity, not claim names. API-level only. |
+| **Audit and enforce modes** | Audit (default) reports and never blocks; enforce queues. |
+| **Fail closed** | Anything the engine cannot model returns `Unknown` or `Unsupported`, never `Fits`. |
+| **Observability** | Status conditions, Events, printer columns, structured logs. |
+| **Without Flagger** | Submit a `ReleaseRequest` directly; it is advisory (nothing stops a Deployment that does not wait for it). |
 
-## CapacityPolicy example
+**Not in this release**: Helm chart, published container image, admission-level revision locking, gate authentication, gate NetworkPolicy, break-glass grants, high availability, metrics contract. Some of these exist on an unmerged development branch; none of them are part of v1.0.0-alpha.1. See the [roadmap](ROADMAP.md).
+
+## Install from source
+
+On a disposable Kind cluster only. There is no published image and no Helm chart.
+
+```bash
+git clone https://github.com/arikle-mishmipa/capacityops.git && cd capacityops
+git checkout v1.0.0-alpha.1                    # if the tag does not exist yet, stay on main
+./lab/kind/up.sh                                   # one-node Kind cluster and Flagger 1.45.0
+export KUBECONFIG="$PWD/lab/kind/out/kubeconfig"
+docker build -t capacityops:dev .
+kind load docker-image capacityops:dev --name capacityops
+make kustomize
+bin/kustomize build config/default \
+  | sed 's#image: controller:latest#image: capacityops:dev#' \
+  | kubectl apply --server-side -f -
+kubectl -n capacityops-system rollout status deploy/capacityops-controller-manager --timeout=180s
+```
+
+[docs/quickstart.md](docs/quickstart.md) continues from here with prerequisites, a blocked release, its automatic recovery and cleanup. To see the evidence without a cluster of your own, fork the repository and run the **Kind e2e** workflow.
+
+## Configure
+
+A minimal policy:
 
 ```yaml
 apiVersion: capacity.capacityops.io/v1alpha1
 kind: CapacityPolicy
 metadata:
-  name: default
+  name: shop
 spec:
   namespaceSelector:
-    matchLabels:
-      capacityops.io/governed: "true"
-  mode: audit                 # audit (default) | enforce
-  resources:                  # dimensions to check; all default to true
-    cpu: true
-    memory: true
-    ephemeralStorage: true
-    pods: true
-    limits: true
-  hpaProtection:
-    mode: NextScaleUp         # None | NextScaleUp (default) | MaxReplicas | FixedReplicas | Percentage
-  promotion:
-    reserve: true             # also reserve promotion, rollback and cleanup demand
+    matchLabels: {capacityops.io/governed: "true"}
+  mode: enforce               # audit (default) | enforce
+  hpaProtection: {mode: NextScaleUp}
+  promotion: {reserve: true}
   maxConcurrentRollouts: 1
 ```
 
-## ReleaseRequest example (direct, without Flagger)
+Add the gate to a Blue/Green Canary in a governed namespace:
 
 ```yaml
-apiVersion: capacity.capacityops.io/v1alpha1
-kind: ReleaseRequest
-metadata:
-  name: app-v2
-  namespace: shop
-spec:
-  target:
-    name: app                 # Green (Flagger target) or the Deployment to roll
-  baseline:
-    name: app-primary         # production workload (BlueGreen)
-  strategy: BlueGreen
-```
-
-```sh
-kubectl get releaserequests -A                 # phase, reason, queue position, limiting constraint
-kubectl describe releaserequest app-v2 -n shop # conditions, per-quota numbers, events
-kubectl get capacitypolicies                   # mode, governed namespaces, ledger entries
-```
-
-A request is authorized only while the policy's ledger holds a valid entry for it (architecture §6.5). Its status is a report.
-
-`NextScaleUp` protects the HPA's next scale-up step, computed from its real `behavior`. It is limited protection: it does not guarantee that production can grow to `maxReplicas` during a rollout. Use `Percentage`, `FixedReplicas` or `MaxReplicas` for more.
-
-## Flagger Canary with the CapacityOps gate (enforce mode)
-
-The gate is served only inside the cluster, by the `capacityops-gate` ClusterIP Service. Add three webhooks to a Blue/Green Canary whose namespace is governed by an `enforce` policy:
-
-```yaml
-apiVersion: flagger.app/v1beta1
-kind: Canary
-metadata: {name: podinfo, namespace: shop}
-spec:
-  provider: kubernetes
-  targetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
-  service: {port: 9898}
   analysis:
-    interval: 10s
-    threshold: 2
-    iterations: 6
     webhooks:
-      - {name: capacity-gate, type: confirm-rollout, url: http://capacityops-gate.capacityops-system/gate/confirm-rollout}
-      - {name: capacity-promotion, type: confirm-promotion, url: http://capacityops-gate.capacityops-system/gate/confirm-promotion}
-      - {name: capacity-abort, type: rollback, url: http://capacityops-gate.capacityops-system/gate/rollback}
+      - {name: capacity-gate, type: confirm-rollout, url: "http://capacityops-gate.capacityops-system/gate/confirm-rollout"}
+      - {name: capacity-promotion, type: confirm-promotion, url: "http://capacityops-gate.capacityops-system/gate/confirm-promotion"}
+      - {name: capacity-abort, type: rollback, url: "http://capacityops-gate.capacityops-system/gate/rollback"}
 ```
 
-- `confirm-rollout` answers 200 only when the ledger holds a reservation for the target's live revision; otherwise Flagger stays `Waiting` and asks again every interval.
-- `confirm-promotion` holds the promotion if it no longer fits, without touching production.
-- `rollback` aborts a revision pushed mid-rollout that CapacityOps refuses, once Flagger reaches the hook (only after that revision's Green is ready; see the requirements below). If CapacityOps is down, it never aborts.
-
-Why a release waits:
+See why a release waits:
 
 ```bash
-kubectl get releaserequests -n shop -o wide
-kubectl describe releaserequest -n shop <name>
+kubectl get releaserequests -A
+kubectl describe releaserequest <name> -n <namespace>
 ```
 
-Break-glass: remove the three webhooks from the Canary; Flagger then runs without CapacityOps.
+## Supported and unsupported
 
-## Requirements for managed workloads (from Phase 1)
+| Supported in this preview | Not supported |
+|---|---|
+| Flagger 1.45.0 Blue/Green with `provider: kubernetes`, Deployment targets | Canary (traffic-shifting) analysis, service meshes, Argo Rollouts |
+| Namespaces with zero or more plain `ResourceQuota` objects, including overlapping ones | `ClusterResourceQuota` (OpenShift), quotas shared across namespaces |
+| Direct `ReleaseRequest` submission (advisory) | Native StatefulSet rollout management |
+| API-level storage conflict detection | Driver-level attach behaviour, application data compatibility |
+| Quota capacity | Physical node capacity: an approval does not mean the pods will schedule |
 
-- Omit `spec.replicas` from the Canary target manifest. Re-applying it creates Green pods without asking the gate.
-- A revision pushed while a rollout is `Progressing` is not gated again by Flagger. CapacityOps can abort it through the `rollback` hook only if its Green becomes ready; one that does not fit the quota stalls until the Deployment's progress deadline.
-- Set a short `spec.progressDeadlineSeconds` (for example 60–120) on the target Deployment, so that Flagger fails a stuck Green quickly instead of after the default 600 s.
+## Known limitations
 
-## Reproduce the experiments
+The full register is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The most important:
 
-```bash
-./lab/kind/up.sh        # disposable Kind cluster with its own kubeconfig
-./lab/kind/run-all.sh   # about 60 minutes, then checks every finding
-./lab/kind/down.sh      # remove everything
-```
+- **Reservations are logical.** They hold no Kubernetes quota; unmanaged workloads can still consume the capacity a release was approved for.
+- **A revision pushed mid-rollout is not gated again by Flagger.** One that does not fit can partly start and use up quota until the Deployment's progress deadline.
+- **The gate has no authentication and no NetworkPolicy** in this release. It is served only inside the cluster.
+- **Single replica; high availability is not verified.**
 
-Single experiments and details: [lab/kind](lab/kind/README.md).
+## Documentation
 
-## Development
+| | |
+|---|---|
+| [docs/index.md](docs/index.md) | documentation map |
+| [docs/quickstart.md](docs/quickstart.md) | build, install, demonstration, cleanup |
+| [docs/architecture.md](docs/architecture.md) | formulas, lifecycle, ledger protocol, decisions, risks |
+| [docs/engineering-overview.md](docs/engineering-overview.md) | design walkthrough for technical reviewers |
+| [docs/benchmarks.md](docs/benchmarks.md) · [docs/test-results.md](docs/test-results.md) | measured evidence |
+| [docs/threat-model.md](docs/threat-model.md) · [SECURITY.md](SECURITY.md) | security model and reporting |
+| [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md) | release history and plans |
 
-```bash
-make manifests generate   # regenerate CRDs, RBAC and deepcopy
-make test                 # lab-guard tests, unit tests, envtest (incl. quota admission parity)
-make test-race            # the same Go tests with the race detector
-make lint
-make build
-```
+## Ownership
 
-Requires Go 1.27 (see [CLAUDE.md](CLAUDE.md) for pinned tool versions).
+CapacityOps is designed, directed and maintained by Arik Lerner, with AI-assisted implementation. Copyright © 2026 Arik Lerner. The source is publicly visible, but **no open-source licence has been granted**: see [NOTICE.md](NOTICE.md). Third-party components keep their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Questions: [SUPPORT.md](SUPPORT.md).

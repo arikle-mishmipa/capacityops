@@ -1,0 +1,40 @@
+name: Compatibility report
+description: Report results on a Kubernetes, Flagger or platform version not listed as tested.
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: Tested versions are in [docs/compatibility.md](https://github.com/arikle-mishmipa/capacityops/blob/main/docs/compatibility.md). Successful results are as useful as failures.
+  - type: input
+    id: version
+    attributes:
+      label: CapacityOps version or commit
+    validations:
+      required: true
+  - type: input
+    id: k8s
+    attributes:
+      label: Kubernetes distribution and version
+      placeholder: GKE 1.35.2, EKS 1.34, OpenShift 4.20, k3s 1.36
+    validations:
+      required: true
+  - type: input
+    id: flagger
+    attributes:
+      label: Flagger version, provider and strategy
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [works as documented, works with caveats, does not work]
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What you ran and what you observed
+      description: Scenarios tried (blocked release, restored quota, promotion, rollback, storage), with ReleaseRequest status output.
+    validations:
+      required: true

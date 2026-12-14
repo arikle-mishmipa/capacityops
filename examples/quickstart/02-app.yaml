@@ -1,0 +1,70 @@
+# Demo namespace with a tight CPU quota, a production app with a real HPA, and a
+# Flagger Blue/Green Canary that calls the CapacityOps gate. Mirrors case B of the
+# CI HPA experiment (tests/kind/hpa.sh).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels:
+    capacityops.io/governed: "true"
+---
+# Room for production at its HPA maximum (5 x 50m), or for Green (2 x 50m) plus
+# only 3 production pods.
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: compute, namespace: shop}
+spec:
+  hard: {requests.cpu: "250m", requests.memory: 4Gi, limits.cpu: "16", limits.memory: 8Gi, pods: "30"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: podinfo, namespace: shop}
+spec:
+  # No spec.replicas: Flagger and the HPA own the replica count (KNOWN_ISSUES KI-10).
+  # A short progress deadline bounds a stuck mid-rollout revision (KI-3).
+  progressDeadlineSeconds: 60
+  selector: {matchLabels: {app: podinfo}}
+  template:
+    metadata: {labels: {app: podinfo}}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: podinfo
+          image: ghcr.io/stefanprodan/podinfo:6.17.0@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
+          env: [{name: PODINFO_UI_MESSAGE, value: "v1"}]
+          ports: [{name: http, containerPort: 9898}]
+          readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 2}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: podinfo, namespace: shop}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 30}
+---
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata: {name: podinfo, namespace: shop}
+spec:
+  provider: kubernetes
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: podinfo}
+  autoscalerRef: {apiVersion: autoscaling/v2, kind: HorizontalPodAutoscaler, name: podinfo}
+  progressDeadlineSeconds: 120
+  service: {port: 9898}
+  analysis:
+    interval: 10s
+    threshold: 2
+    iterations: 14
+    webhooks:
+      - {name: capacity-gate, type: confirm-rollout, url: "http://capacityops-gate.capacityops-system/gate/confirm-rollout"}
+      - {name: capacity-promotion, type: confirm-promotion, url: "http://capacityops-gate.capacityops-system/gate/confirm-promotion"}
+      - {name: capacity-abort, type: rollback, url: "http://capacityops-gate.capacityops-system/gate/rollback"}

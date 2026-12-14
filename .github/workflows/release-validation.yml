@@ -1,0 +1,176 @@
+name: Release validation
+
+# Release-candidate checks that Tests, Lint and Kind e2e do not cover:
+# documentation and configuration, vulnerability scans of the source and of the
+# binary that the Dockerfile produces, and docs/quickstart.md run as written.
+# No registry pushes and no cloud resources.
+on:
+  push:
+    branches: ['release/**', main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  docs-config:
+    name: Documentation and configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Relative links and anchors resolve
+        run: python3 -I hack/check_doc_links.py
+
+      - name: YAML files parse
+        run: |
+          # lab/kind/manifests holds sed templates with placeholders.
+          git ls-files '*.yaml' '*.yml' ':!lab/kind/manifests' | xargs ruby -ryaml -e 'ARGV.each { |f| YAML.load_stream(File.read(f)) }; puts "#{ARGV.size} files parse"'
+
+      - name: Example and sample manifests decode strictly
+        run: go test -count=1 -v ./tests/examples/
+
+      - name: go.mod and generated files are in sync
+        run: |
+          go mod tidy
+          make manifests generate
+          git diff --exit-code
+
+      - name: Third-party notices are up to date
+        run: |
+          python3 -I hack/third_party_notices.py > "$RUNNER_TEMP/notices.md"
+          diff THIRD_PARTY_NOTICES.md "$RUNNER_TEMP/notices.md"
+
+      - name: Install manifests render
+        run: |
+          make kustomize
+          bin/kustomize build config/default > "$RUNNER_TEMP/install.yaml"
+          grep -c '^kind:' "$RUNNER_TEMP/install.yaml"
+
+      - name: Source archive carries the notices
+        run: |
+          git archive --format=tar.gz --prefix=capacityops/ HEAD > "$RUNNER_TEMP/source.tar.gz"
+          tar -tzf "$RUNNER_TEMP/source.tar.gz" > "$RUNNER_TEMP/source.txt"
+          grep -x capacityops/NOTICE.md "$RUNNER_TEMP/source.txt"
+          grep -x capacityops/THIRD_PARTY_NOTICES.md "$RUNNER_TEMP/source.txt"
+
+  vulnerabilities:
+    name: Vulnerability scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      # govulncheck exits non-zero when the code calls a known vulnerability,
+      # which fails the job whatever its severity.
+      - name: Scan dependencies and toolchain (source)
+        shell: bash
+        run: |
+          mkdir -p scan
+          go version | tee scan/source.txt
+          "$(go env GOPATH)/bin/govulncheck" -show verbose ./... | tee -a scan/source.txt
+
+      - name: Scan the compiled binary from the Dockerfile build
+        shell: bash
+        run: |
+          docker build -t capacityops:scan .
+          docker create --name extract capacityops:scan
+          docker cp extract:/manager scan/manager
+          docker rm extract
+          go version -m scan/manager | head -3 | tee scan/binary.txt
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary -show verbose scan/manager | tee -a scan/binary.txt
+          rm scan/manager
+
+      - name: Upload scan output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vulnerability-scans
+          path: scan
+          retention-days: 90
+          if-no-files-found: warn
+
+  quickstart:
+    name: Quickstart as written
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Shares the Kind e2e group: one Kind job at a time.
+    concurrency:
+      group: kind-e2e
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      KIND_VERSION: v0.30.0
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind" && sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+
+      - name: Run docs/quickstart.md
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/quickstart/evidence"
+          hack/quickstart/run.sh "$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/quickstart/evidence/transcript.log"
+
+      - name: Collect diagnostics
+        if: failure() || cancelled()
+        run: |
+          kc="$RUNNER_TEMP/quickstart/capacityops/lab/kind/out/kubeconfig"
+          [ -s "$kc" ] || exit 0
+          k() { kubectl --kubeconfig "$kc" --context kind-capacityops "$@"; }
+          out="$RUNNER_TEMP/quickstart/evidence"
+          k get deploy,pods,hpa,canary,releaserequests -A -o wide > "$out/state.txt" 2>&1 || true
+          k get events -A --sort-by=.lastTimestamp > "$out/events.txt" 2>&1 || true
+          k get capacitypolicies,releaserequests -A -o yaml > "$out/capacityops.yaml" 2>&1 || true
+          k -n capacityops-system logs deploy/capacityops-controller-manager > "$out/operator.log" 2>&1 || true
+          k -n flagger-system logs deploy/flagger > "$out/flagger.log" 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quickstart-evidence
+          path: ${{ runner.temp }}/quickstart/evidence
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Delete the Kind cluster
+        if: always()
+        run: kind delete cluster --name capacityops || true
