@@ -2,7 +2,7 @@
 
 This guide installs **CapacityOps v1.0.0-alpha.1** from source on a disposable Kind cluster. It then walks through the production-protection scenario from [benchmarks.md](benchmarks.md): a Blue/Green release that would starve production's HPA is queued, production scales freely, and the release continues automatically once capacity exists.
 
-> **For isolated technical evaluation only. Do not install this release in production, or in a shared or untrusted cluster.**
+> **Evaluation release. Intended for testing and feedback in an isolated cluster.**
 >
 > - The gate is **not authenticated**, and no gate **NetworkPolicy** is included.
 > - There is **no mid-rollout revision locking**.
@@ -58,8 +58,6 @@ git clone https://github.com/arikle-mishmipa/capacityops.git
 cd capacityops
 git checkout v1.0.0-alpha.1
 ```
-
-If the tag does not exist yet, skip the checkout and stay on `main`.
 
 ### 2. Create the cluster and install Flagger
 

@@ -6,11 +6,11 @@ All notable changes to CapacityOps are recorded here. The format follows [Keep a
 
 Nothing yet.
 
-## [1.0.0-alpha.1] - pre-release
+## [1.0.0-alpha.1] - 2026-12-14 (pre-release)
 
-Published only when the GitHub release for tag `v1.0.0-alpha.1` exists on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases); until then this version is a release candidate.
+Published as a [GitHub pre-release](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1), source code only.
 
-**First Public Technical Preview.** Experimental; not recommended for production use. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
+**First Public Technical Preview.** Evaluation release for testing and feedback in an isolated cluster. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
 
 ### Added
 - A corrected HPA experiment report: it silently dropped load segments whose JSON a log message had split. The published request totals were recomputed from the raw logs.

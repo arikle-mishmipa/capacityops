@@ -1,6 +1,6 @@
-# Proposed issue backlog, labels and milestones
+# Issue backlog, labels and milestones
 
-**Nothing here has been created on GitHub yet.** At preparation time the repository had no issues and no milestones, and only GitHub's default labels. `hack/publish_backlog.py` reads this file and creates the labels, milestones and issues; it prints its plan unless run with `--apply`.
+**Created on GitHub on 2026-12-14** with `hack/publish_backlog.py`. GitHub is now the record: [issues](https://github.com/arikle-mishmipa/capacityops/issues) and [milestones](https://github.com/arikle-mishmipa/capacityops/milestones). This file keeps the text they were created from. Item `N` below is issue `#N+2`, because pull requests took `#1` and `#2`.
 
 Every issue keeps the project's existing identifiers (risk `R…`, decision `D…`, known issue `KI-…`). No release dates are set.
 
@@ -48,7 +48,7 @@ No due dates are proposed.
 | # | Title | Category | On unmerged branch | Labels | Milestone |
 |---|---|---|---|---|---|
 | 1 | Refuse a new pod template while an approved release holds its reservation (KI-3, R5, R30) | Confirmed defect | yes | bug, priority/P1, area/admission, area/flagger | v1.0.0-alpha.2 |
-| 2 | Restrict and verify callers of the Flagger gate (KI-4, R23) | Known limitation | yes | security, priority/P1, area/flagger | v1.0.0-alpha.2 |
+| 2 | Restrict and verify callers of the Flagger gate (KI-4, R23) | Known limitation | yes | security, known-limitation, priority/P1, area/flagger | v1.0.0-alpha.2 |
 | 3 | Helm chart for installation, upgrade and uninstall (KI-9) | Future enhancement | yes | enhancement, priority/P1, area/helm | v1.0.0-alpha.2 |
 | 4 | Two replicas with leader election and PodDisruptionBudget, verified on Kind (KI-8, R19) | Future enhancement | yes | enhancement, priority/P1, area/reservation | v1.0.0-alpha.2 |
 | 5 | Multi-architecture image build with SBOM and vulnerability scan in CI (KI-9) | Future enhancement | yes | enhancement, priority/P1, area/ci | v1.0.0-alpha.2 |
@@ -57,7 +57,7 @@ No due dates are proposed.
 | 8 | A request refused mid-rollout stays `Queued` until `queueTimeout` (KI-21) | Confirmed defect | no | bug, priority/P3, area/reservation | v1.0.0-alpha.2 |
 | 9 | Authorized, scoped, expiring break-glass for releases under a revision lock | Future enhancement | yes | enhancement, priority/P2, area/admission | v1.0.0-alpha.2 |
 | 10 | Run the Kind e2e workflow on `main` and on release tags | Future enhancement | no | enhancement, priority/P2, area/ci | v1.0.0-alpha.2 |
-| 11 | Track GO-2026-6094 in `cel-go` (present, not called) | Known limitation | no | security, priority/P3, area/ci | v1.0.0-alpha.2 |
+| 11 | Track GO-2026-6094 in `cel-go` (present, not called) | Known limitation | no | security, known-limitation, priority/P3, area/ci | v1.0.0-alpha.2 |
 | 12 | Prometheus metrics with a bounded-cardinality contract | Future enhancement | no | enhancement, priority/P2, area/observability | v1.0.0-beta.1 |
 | 13 | Automate the T01-T25 regression matrix on Kind | Future enhancement | no | enhancement, priority/P2, area/ci | v1.0.0-beta.1 |
 | 14 | Publish signed images with provenance (needs owner approval) | Future enhancement | no | enhancement, priority/P2, area/ci, security | v1.0.0-beta.1 |
@@ -67,7 +67,7 @@ No due dates are proposed.
 | 18 | Physical node capacity awareness (KI-6) | Known limitation | no | known-limitation, priority/P3, area/capacity | — |
 | 19 | OpenShift `ClusterResourceQuota` and cross-namespace reservations (KI-18) | Future enhancement | no | enhancement, priority/P3, area/openshift | — |
 | 20 | Storage: driver-level and topology checks (KI-5, R28) | Known limitation | no | known-limitation, priority/P3, area/storage | — |
-| 21 | Ledger size and write contention at scale (KI-15, R13) | Known limitation | no | performance, priority/P3, area/reservation | — |
+| 21 | Ledger size and write contention at scale (KI-15, R13) | Known limitation | no | performance, known-limitation, priority/P3, area/reservation | — |
 | 22 | Mutating webhooks, pod-level resources and DRA claims are not modelled (KI-11, R11, R15) | Known limitation | no | known-limitation, priority/P3, area/capacity | — |
 
 No P0 issue is proposed: no confirmed defect in this release is known to let CapacityOps break running production workloads, and the High-severity limitations are documented with mitigations.
@@ -89,7 +89,7 @@ Flagger calls `confirm-rollout` only when a rollout starts. A revision pushed mi
 
 ### 2. Restrict and verify callers of the Flagger gate (KI-4, R23)
 
-- Labels: security, priority/P1, area/flagger
+- Labels: security, known-limitation, priority/P1, area/flagger
 - Milestone: v1.0.0-alpha.2
 
 **Category:** Known limitation
@@ -137,7 +137,7 @@ v1.0.0-alpha.1 runs one replica; high availability is not verified.
 
 v1.0.0-alpha.1 has no multi-architecture build and publishes no image.
 
-**Acceptance criteria:** linux/amd64 and linux/arm64 built from the release commit, SBOM generated, fixable High or Critical findings fail the build, each architecture started on a native runner.
+**Acceptance criteria:** linux/amd64 and linux/arm64 built from the release commit, SBOM generated, fixable High or Critical findings fail the build, each architecture started on a native runner. No image leaves CI, through a registry or a workflow artifact, without `NOTICE.md` and `THIRD_PARTY_NOTICES.md` inside it.
 
 ### 6. Test whether two gate defects fixed on the development branch affect the released code (KI-17)
 
@@ -206,7 +206,7 @@ The Kind e2e workflow runs on a development branch push or by manual dispatch; r
 
 ### 11. Track GO-2026-6094 in `cel-go` (present, not called)
 
-- Labels: security, priority/P3, area/ci
+- Labels: security, known-limitation, priority/P3, area/ci
 - Milestone: v1.0.0-alpha.2
 
 **Category:** Known limitation
@@ -336,7 +336,7 @@ The storage preflight compares API-level volume identity and access modes only; 
 
 ### 21. Ledger size and write contention at scale (KI-15, R13)
 
-- Labels: performance, priority/P3, area/reservation
+- Labels: performance, known-limitation, priority/P3, area/reservation
 - Milestone: —
 
 **Category:** Known limitation

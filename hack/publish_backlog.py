@@ -18,6 +18,12 @@ import sys
 REPO = "arikle-mishmipa/capacityops"
 VERSION = "v1.0.0-alpha.1"
 BACKLOG = f"docs/release/{VERSION}/backlog.md"
+RELEASED = {
+    "Confirmed defect": f"**Released version:** present in {VERSION}.",
+    "Known limitation": f"**Released version:** applies to {VERSION}.",
+    "Unverified risk": f"**Released version:** not yet tested whether {VERSION} is affected.",
+    "Future enhancement": f"**Released version:** not part of {VERSION}.",
+}
 
 
 def section(text, start, end):
@@ -44,6 +50,8 @@ def parse(path):
         labels_line = re.search(r"^- Labels: (.+)$", rest, re.M).group(1)
         milestone = re.search(r"^- Milestone: (.+)$", rest, re.M).group(1)
         body = rest[rest.index("**Category:**"):].strip()
+        category = re.match(r"\*\*Category:\*\* (.+)", body).group(1).strip()
+        body = body.replace("\n", f"\n\n{RELEASED[category]}\n", 1)
         body += (f"\n\nDetails: [known issues](https://github.com/{REPO}/blob/{VERSION}/KNOWN_ISSUES.md)"
                  f" · [roadmap](https://github.com/{REPO}/blob/{VERSION}/ROADMAP.md)")
         issues.append({"number": int(number), "title": title.strip(), "body": body,
