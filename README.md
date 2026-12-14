@@ -164,6 +164,8 @@ Break-glass: an authorized, scoped, expiring grant in the CapacityPolicy lifts t
 - Omit `spec.replicas` from the Canary target manifest. Re-applying it creates Green pods without asking the gate.
 - A revision pushed while a rollout is `Progressing` is not gated again by Flagger. With the chart's revision lock (Phase E) such a push is refused at admission while the release is reserved; GitOps tools retry and apply it once the release ends.
 - Keep a moderate `spec.progressDeadlineSeconds` on the target Deployment: Flagger fails a stuck Green only at the Deployment's progress deadline (default 600 s). It is no longer the only protection against mid-rollout revisions.
+- The lock lifts a few seconds after Flagger reports `Succeeded` (4 s measured), once Green's pods are gone. A change in that window is refused once and applied on the GitOps tool's next retry.
+- Right after a Kubernetes API server restart, the lock policy may refuse Deployment template changes in every non-excluded namespace until the API server has rediscovered the CapacityPolicy CRD (risk R38; measured at 0 s in the last run). Pods, scaling and HPA are never affected.
 
 ## Install (Helm)
 

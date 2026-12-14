@@ -1,8 +1,14 @@
 # CapacityOps project status
 
-Last updated: 2026-12-13 · Current phase: **Phase D closed ([closure report](docs/phase-d-closure.md)); Phase E approved and in progress on `feature/phase-e`**
+Last updated: 2026-12-14 · Current phase: **Phase E complete on `feature/phase-e` (not merged; awaiting approval)**. Phase D is merged to `main` (PR #1).
 
-CapacityOps protects **Flagger-managed Blue/Green releases** in enforce mode. A release that does not fit, or that would share persistent storage unsafely, is held before Green is scaled up, and a promotion that no longer fits is held. This was verified on Kind with real Flagger. It does **not** protect anything outside that path: it has no admission enforcement yet, its reservations are logical and hold no Kubernetes quota, and a mid-rollout revision that does not fit cannot be stopped (D36). See the Phase D limitations.
+CapacityOps protects **Flagger-managed Blue/Green releases** in enforce mode, verified on Kind with real Flagger:
+- a release that does not fit, or that would share persistent storage unsafely, is held before Green is scaled up, and a promotion that no longer fits is held;
+- from Phase E, the approved revision is **locked in place by a ValidatingAdmissionPolicy** before the gate answers 200, so a new revision (kubectl, GitOps, label or annotation changes, delete and recreate) cannot start pods mid-release; production scaling, pods, status, the primary and Flagger's own operations are never matched;
+- the gate accepts calls only from verified Flagger pods, behind a NetworkPolicy; break-glass grants are authorized, scoped and expiring;
+- it ships as a Helm chart (two replicas, leader election, PDB) and a multi-arch image (amd64 and arm64, runtime-verified, SBOM, scanned, not published).
+
+It does **not** reserve real quota: reservations are logical, and workloads that are not CapacityOps releases (unmanaged Deployments, pods, scaling) still consume quota freely. See the Phase E limitations.
 
 ## Roadmap
 
@@ -15,10 +21,108 @@ After Phase 1, the [architecture review](docs/reviews/architecture-review-2026-1
 | A | Architecture review, test-safety fixes, decisions recorded | ✅ Complete |
 | B (2) | CRD contract corrections + pure capacity engine, checked against envtest admission | ✅ Complete |
 | C (2–3) | Ledger in `CapacityPolicy.status`, reservations, queue, restart recovery (envtest) | ✅ Complete |
-| D (3) | Flagger gate and lifecycle, storage preflight (Kind in CI) | ✅ Complete (branch `feature/phase-d`) |
-| E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ⏳ |
+| D (3) | Flagger gate and lifecycle, storage preflight (Kind in CI) | ✅ Complete (merged to `main`, PR #1) |
+| E (4–5) | Admission guardrails, break-glass, HA, RBAC, Helm, image CI | ✅ Complete (branch `feature/phase-e`, not merged) |
 | F (6) | Observability, all of T01–T25 automated, Experiments B/C | ⏳ |
 | G (7–8) | Integration lab, GKE (approval and cost first), publication | ⏳ |
+
+## Phase E: what was done
+
+Design record: [docs/phase-e.md](docs/phase-e.md) (admission architecture and exact guarantees, revision-lock state machine, audit lifecycle, gate security and threat model, break-glass runbook, HA, Helm, image, OpenShift readiness, results). Decisions D37–D43 and risks R31–R38 are in [architecture §9–§10](docs/architecture.md).
+
+- **Revision lock (D37), the Phase D mid-rollout defect resolved.** A `ValidatingAdmissionPolicy` with every CapacityPolicy as a parameter refuses pod-template updates, deletes and recreates of a target that a ledger entry (Reserved or Active) holds. The gate answers 200 at enforce-mode `confirm-rollout` only after a dry-run probe is refused with the lock's message and a re-read of the target matches the approved identity. Kind: an incompatible V3 is refused before any of its pods exist (E01), including under a 40-write race (E01.6–E01.8), and Flux retries until V2 ends (E02, E03).
+- **Require-gate (D43)** keeps enforced Canaries calling the gate; **status-integrity** keeps ledger and approval status and Flagger-sourced requests to CapacityOps; **breakglass** authorizes grants.
+- **Gate security (D39):** NetworkPolicy plus caller verification against live Flagger pods (source IP, ServiceAccount, selector, namespace). Answers come from live state; replays of a promoted revision get 409.
+- **Break-glass (D40):** `CapacityPolicy.spec.breakGlass` grants with scope, reason, requester and expiry (≤ 24 h), authorized through RBAC on the virtual resource `breakglasses`, effective while CapacityOps is down, never releasing reservations.
+- **Audit lifecycle (D38):** audit requests now end Completed, Failed or Superseded, also after a restart; audit never locks or reserves.
+- **Abandoned revisions:** a not-started Flagger request ends when Flagger fails the Canary after it, releasing its entry (found by Kind E25.8).
+- **HA and packaging (D42):** Helm chart `charts/capacityops` 0.5.0 (two replicas, leader election, PDB, `maxUnavailable: 0`, soft topology spread, non-root with no fixed UID, read-only root FS, CRDs kept on uninstall). Pinned multi-stage Dockerfile, multi-arch OCI index built once per CI run, SPDX SBOM (syft), vulnerability scan (grype, fails on fixable High/Critical), runtime check on native amd64 and arm64 runners. Not signed or published (owner approval needed).
+- **Dependencies:** Go 1.27.5; x/net, grpc, otel and x/text upgraded to clear fixable High/Critical scan findings.
+- **No new CRD**; two CRDs remain. **The operator's ClusterRole is unchanged from Phase D** (generated from `config/rbac`, synced into the chart): no workload, pod, storage or scale write permission. The chart adds the standard leader-election Role and metrics-auth ClusterRole, and two ClusterRoles for people that are not bound to the operator: `<release>-breakglass` (`create` on the virtual resource `breakglasses`) and `<release>-viewer` (read-only).
+
+### Defects found by Phase E tests and fixed
+Full table: [phase-e.md §11.1](docs/phase-e.md#111-defects-found-by-the-phase-e-tests-and-fixed).
+1. Replayed `confirm-rollout` for the just-promoted revision opened a reservation and a lock (Kind E16.3/E16.4). Fixed in the gate (409).
+2. A request made by the rollback hook for an aborted revision was approved later and locked the target until expiry (Kind E25.8). Fixed in the controller.
+3. Seven test defects (timing, shell helper, policy count), fixed in the tests; none weakened an assertion.
+
+## Phase E test results (executed 2026-12-13 and 2026-12-14)
+
+**Local** (macOS arm64, envtest k8s 1.37.0, no Docker, no Kind), on the final code:
+
+| Check | Command | Result |
+|---|---|---|
+| Unit, lab guard, envtest (all phases) | `make test` | **PASS** |
+| Race detector | `make test-race` | **PASS**, 0 data races (not proof of distributed correctness) |
+| Lint | `make lint` | **PASS**, 0 issues |
+| Build | `make build` | **PASS** |
+| Chart | `make chart-check` (CRD/RBAC sync diff, `helm lint --strict`, render) | **PASS** |
+| Phase D + E envtest | `go test ./internal/controller/ -v -ginkgo.focus "Phase D\|Phase E"` | **PASS**, 28 of 28 (Phase E 13, Phase D 15) |
+
+Coverage (`make test`): capacity 96.3%, controller 84.8%, storage 84.6%, flagger 42.7% (the gate HTTP paths are exercised through envtest specs in the controller package and on Kind), reservation 15.9% (exercised through the controller suite), tests/utils 28.5%.
+
+Performance: the Phase D ledger benchmark ([closure §6](docs/phase-d-closure.md)) is unchanged by Phase E; the lock adds one dry-run create and one target read to each enforce-mode approval. That added latency was not measured separately.
+
+Memory: free memory 33–44% during the Phase E envtest runs; 34% at the end. No envtest process left running.
+
+**Kind on GitHub Actions** (`.github/workflows/kind-e2e.yml`, one Kind job at a time, each ≤ 30 min, read-only token, image built once and never pushed):
+
+| Run | Commit | Result |
+|---|---|---|
+| 49149785462 | `be3f823` | image scan failed on fixable High/Critical findings → dependency upgrade |
+| 49151341170 | `be2c19e` | image ✅, HPA ✅, Flux ✅; runtime, gate, security, HA, Helm failed (test defects; replay defect found) |
+| 49159063503 | `78d0b40` | 7 of 9 ✅; gate (E01.4 timing) and HA (API.3, R38) failed |
+| 49169601534 | `9bd2c4e` | 8 of 9 ✅ (gate 61/61, HPA 15/15, security 38/38, HA 21/21, Flux 10/10, runtime 8/8 ×2); Helm 19/20 (E25.8: abandoned-revision defect found) |
+| 49179294797 | `56581b9` | 8 of 9 ✅ (Helm 28/28, E25.8 and E25.9 included); gate 60/61: E01.8 stamped writes when kubectl returned (test bug, no lock breach) |
+| 49187575627 | `2cb1fb3` | 8 of 9 ✅; gate 60/61: E01.6, the gate's first 200 came after the fixed 21 s write burst ended, so no write was refused (test bug; E01.7 and E01.8 passed) |
+| **49196211214** | `92c9ab5` | **9 of 9 ✅: 189/189 Kind checks** (gate 61, HPA 15, security 38, HA 21, Helm 28, Flux 10, runtime 8 ×2; image scan clean) |
+
+Each run uploads sanitized evidence artifacts (`kind-*-evidence`: results.tsv, step log, snapshots, operator and Flagger logs; `capacityops-image`: OCI archives, SBOMs, scan reports).
+
+E01–E30 with expected outcome, actual outcome and evidence: [phase-e.md §11.2](docs/phase-e.md#112-e01e30).
+
+### Traceability changes after Phase E
+Rows not listed keep their Phase D status (tables below).
+
+| Ref | Phase E evidence | Status |
+|---|---|---|
+| Original 14, T09 (restart recovery) | Kind E12 (leader killed with reservations), rolling upgrade (UPG.1–4), reinstall (E25.7–E25.9), API outage (API.1–5) | **PASS (controller, Kind)** |
+| Original 20, T15 (unmanaged workload) | lock refuses new revisions of reserved targets only; unmanaged pods and Deployments still consume quota (detected, not prevented) | PASS, detection only (unchanged by design) |
+| Original 21 (Helm install and upgrade) | Kind E23–E25: install, config change, upgrade, failed upgrade, rollback, uninstall, reinstall | **PASS (Kind)** |
+| T13 (new commit during a deployment) | Kind E01, E02/E03 (Flux), E22: refused before any pod; applied after the release | **PASS (Kind)** (was PARTIAL) |
+| T18 (Deployment outside Flagger) | E26: unmanaged Deployments are admitted and not gated, by design; a direct ReleaseRequest is the supported non-Flagger path (E28/E29) | PASS for the documented scope; not gated |
+| T19 (operator down during production scaling) | Kind E11: primary scaled through the scale subresource and pods replaced with CapacityOps down; Kind E04: real HPA scaling under the lock with CapacityOps up | PARTIAL: real HPA with CapacityOps down was not run |
+| T21 (admission webhook unavailable) | no webhook (D41); the policies run in the API server; E11 (operator down), API outage (API.1–5), R38 window measured | **PASS (Kind)** for the VAP design |
+| T24 (recovery during an active reservation) | Kind E27, E11 | **PASS (Kind)** |
+| T25 (concurrency across replicas) | Kind E13 (two replicas, three concurrent releases, room for two) | **PASS (controller, Kind)** |
+| T12 (failed promotion leaves Green) | unchanged | PASS (controller); not reproduced on Kind |
+| T23 (no eligible node) | — | NOT RUN (Phase G) |
+
+## Phase E known limitations
+- **Reservations are still logical.** Unmanaged pods, unmanaged Deployments and scaling consume quota without asking CapacityOps (R17). The lock protects only the revision of targets that hold a reservation.
+- **The lock lags the release end by a few seconds** (4 s measured): changes in that window are refused and retried by GitOps.
+- **R38:** right after an API server start, the lock policy can fail closed for every Deployment template change outside the excluded namespaces until CRD discovery completes (seen once; 0 s measured in the next run). Pods, scaling and status are unaffected.
+- **R31:** with several API servers, a lagging informer can admit a change for a short time after the lock is confirmed on another API server; the probe and re-read narrow, but do not close, the window.
+- **Gate authentication is network identity, not cryptography** (Flagger 1.45.0 sends no credentials). A pod running as Flagger's ServiceAccount in Flagger's namespace is trusted. No TLS between Flagger and the gate.
+- **R33:** an expired break-glass grant still unlocks while CapacityOps is down (the status that marks it Expired is written by the operator).
+- **Two independent admission decisions are not atomic**: the lock and the ledger are consistent only through the probe-then-answer protocol, not a transaction.
+- **Image not signed or published**; signing is designed (keyless cosign at publication) but needs owner approval.
+- **Not run:** real HPA with CapacityOps down (T19), no-eligible-node (T23), OpenShift, RWOP/RWX on Kind, multi-API-server clusters.
+- Inherited: storage checks are API-level only (R28); `NextScaleUp` is one step (R14); mutating webhooks are not detected (R11).
+
+## Proposed Phase F plan (not started; needs approval)
+
+**Scope: observability and full regression.**
+- Prometheus metrics endpoint with the agreed bounded-cardinality contract (decisions, reasons, queue length, reserved quantities, lock and gate latency, conflicts, break-glass use); no Prometheus or Grafana installed.
+- Automate T01–T25 end to end on Kind where Kind can show them; record T23 as Phase G.
+- Experiments B and C as repeatable CI jobs with before/after tables.
+- Candidates from Phase E: narrow the lock policy to selected namespaces to shrink R38; measure the lock's added approval latency; real HPA scaling with CapacityOps down (T19).
+
+**Entry criteria:** Phase E approved; decision on merging `feature/phase-e`.
+**Exit criteria:** metrics contract implemented and tested; T01–T25 each PASS, BLOCKED with a reason, or assigned to Phase G; no regression.
+**Rollback:** revert Phase F commits; metrics are additive.
+**Resources:** envtest locally; Kind only in GitHub Actions with the same limits.
+**Recommended model:** Claude Opus.
 
 ## Phase D: what was done
 
@@ -279,39 +383,6 @@ Recorded in [architecture §11.6](docs/architecture.md#116-storage-protection-fu
   - D36: narrows D11. The rollback lever covers only mid-rollout revisions whose Green becomes ready.
 - The storage preflight is a separate pure package combined after the capacity check. It needed no ledger redesign and no write permission, so the scope-control stop condition of the storage amendment was not triggered.
 - No new CRD. Two CRDs remain.
-
-## Proposed Phase E plan (not started; needs approval)
-
-**Scope: admission guardrails, break-glass, HA, RBAC review, Helm and image CI.**
-- **Native admission first** (`ValidatingAdmissionPolicy`, D18):
-  - forbid `spec.replicas` in applied manifests of Flagger targets (R6);
-  - refuse direct scaling of managed targets;
-  - protect CapacityOps' own objects;
-  - evaluate refusing template changes of a target whose Canary is analysing (D36, R30). CEL cannot read the Canary, so this needs either a parameter object or a small validating webhook; measure before choosing.
-- **Break-glass**: a labelled namespace or object exclusion that admission policies honour, with an Event trail.
-- **Gate hardening**: chart NetworkPolicy allowing only the Flagger namespace; optional TLS (R23).
-- **HA**: two replicas, PodDisruptionBudget, leader election for reconcilers only (the gate already runs on every replica).
-- **Helm chart** `charts/capacityops`: CRDs, RBAC, gate Service, probes, resources, nodeSelector, tolerations, affinity, logging; CRD upgrade notes; install, upgrade and uninstall tested on Kind in GitHub Actions (AT21).
-- **Image CI**: multi-arch (amd64, arm64) build, vulnerability scan, publish to GHCR from Actions with least-privilege permissions.
-- **Tests**: T18, T19, T21, T24 and AT21 on Kind in GitHub Actions, with the same limits (one job, 30 minutes).
-
-**Entry criteria**
-- Phase D approved.
-- Decision on merging `feature/phase-d` into `main`.
-
-**Exit criteria**
-- AT21 PASS.
-- T18, T19, T21 and T24 have Kind evidence.
-- No Phase C or D regression.
-
-**Rollback**
-- Revert the Phase E commits. Admission policies can be removed independently; the operator keeps working without them.
-
-**Resources**
-- Local: envtest only, about 1 GB.
-- Kind runs only in GitHub Actions.
-
-**Recommended model:** Claude Opus.
 
 ## Phase C: what was done
 
@@ -745,13 +816,25 @@ See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
   - `5b358d5` tests/kind: measure mid-rollout revisions in both cases; fix static waits
   - `87e1c91` controller: keep a promoted release Completed when a new revision follows
   - plus the commit that records these results
+- Phase D closure: `3c26047` (closure report), `d512ee1` (HPA calibration); merged to `main` through PR #1 (merge commit `6633f85`) after its CI passed.
+- Phase E, on branch `feature/phase-e` only (not merged):
+  - `7c16c3e` controller: revision-lock confirmation, gate caller verification, break-glass status and audit lifecycle
+  - `1531739` chart: Helm chart with admission policies, NetworkPolicy, PDB and HA defaults; pinned multi-arch Dockerfile
+  - `c4e2779` tests/kind: Phase E suites on GitHub Actions
+  - `be3f823` docs: Phase E design record, decisions D37–D43, risks R31–R37
+  - `be2c19e` deps: Go 1.27.5 and patched x/net, grpc, otel, x/text
+  - `80a58c4`, `78d0b40`, `0e81ec6`, `9bd2c4e`, `2cb1fb3`, `92c9ab5` tests/kind: test fixes and the R38 measurement
+  - `e1df7a7` flagger: refuse a replayed confirm-rollout for the revision Flagger just promoted
+  - `56581b9` controller: end a Flagger request whose revision Flagger abandoned before it started
+  - plus the commit that records these results
 
 ## Rollback (non-destructive)
-- **Phase D is only on `feature/phase-d`.** Not merging it leaves `main` at Phase C. Nothing to undo on `main`.
-- **Undo single Phase D commits on the branch, keeping history:** `git revert <hash>` (newest first). Do not force-push.
-- **Inspect Phase C without changing anything:** `git worktree add ../capacityops-phase-c 94bfcda`.
-- **On a cluster:** removing the three CapacityOps webhooks from a Canary returns it to Flagger-only behaviour. The ReleaseRequest fields added in Phase D are additive status fields, so no migration is needed.
-- If an installation exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21).
+- **Phase E is only on `feature/phase-e`.** Not merging it leaves `main` at Phase D. Nothing to undo on `main`.
+- **Undo single Phase E commits on the branch, keeping history:** `git revert <hash>` (newest first). Do not force-push.
+- **If Phase E is merged later and must be undone:** `git revert -m 1 <merge commit>` on `main`.
+- **Inspect Phase D without changing anything:** `git worktree add ../capacityops-phase-d 6633f85`.
+- **On a cluster:** `helm upgrade capacityops charts/capacityops --reuse-values --set admission.enabled=false` removes every admission policy at once and leaves the operator running; `helm rollback capacityops <revision>` returns to an earlier chart release; `helm uninstall` removes policies and bindings but keeps CRDs, policies, requests and ledgers (safe uninstall procedure: [phase-e.md §8](docs/phase-e.md#8-helm-chart)). Removing the CapacityOps webhooks from a Canary returns it to Flagger-only behaviour (the `require-gate` policy must be disabled or the namespace switched to audit first).
+- Delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21).
 
 ## Next phase
-Phase E: admission guardrails, break-glass, HA, Helm and image CI (plan above). Not started; needs owner approval, and a decision on merging `feature/phase-d` into `main`.
+Phase F: observability and full regression (plan above). Not started; needs owner approval, and a decision on merging `feature/phase-e` into `main`.
