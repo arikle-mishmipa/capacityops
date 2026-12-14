@@ -155,14 +155,25 @@ The request goes `Queued` → `Approved` → `Deploying` → `Completed`: Flagge
 
 ### 9. A direct ReleaseRequest, without Flagger
 
+A direct request names the workload that holds the new pod template (`web-green`, at 0 replicas) and the production workload (`web`). Ask first, then start Green:
+
 ```bash
 kubectl apply -f examples/quickstart/03-direct-request.yaml
 kubectl -n shop-direct wait releaserequest/web-manual --for=jsonpath='{.status.phase}'=Approved --timeout=2m
 kubectl -n shop-direct describe releaserequest web-manual
+kubectl -n shop-direct scale deploy/web-green --replicas=1      # approved: start Green
+kubectl -n shop-direct wait releaserequest/web-manual --for=jsonpath='{.status.phase}'=Deploying --timeout=2m
+kubectl -n shop-direct scale deploy/web-green --replicas=0      # done: remove Green
+kubectl -n shop-direct wait releaserequest/web-manual --for=jsonpath='{.status.phase}'=Completed --timeout=3m
+```
+
+The request goes `Approved` → `Deploying` → `Completed`. Then remove it:
+
+```bash
 kubectl -n shop-direct delete releaserequest web-manual
 ```
 
-A direct request is evaluated and reserved like a gated one, but it is **advisory**: nothing stops a Deployment that does not wait for the answer ([KNOWN_ISSUES KI-13](../KNOWN_ISSUES.md)).
+A direct request is evaluated and reserved like a gated one, but it is **advisory**: nothing stops a Deployment that does not wait for the answer ([KNOWN_ISSUES KI-13](../KNOWN_ISSUES.md#ki-13-direct-releaserequests-are-advisory)). It cannot tell promotion from rollback; only the Flagger integration can. A request made for a workload that already runs the new template is reported as `Deploying` at once.
 
 ### Storage conflict (optional, not scripted here)
 

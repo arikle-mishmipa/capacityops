@@ -91,7 +91,10 @@ assert_step() {
       check Q8.2 "production runs v2" is v2 jp shop deploy/podinfo-primary '{.spec.template.spec.containers[0].env[?(@.name=="PODINFO_UI_MESSAGE")].value}'
       check Q8.3 "request is Completed" is Completed rr phase
       check Q8.4 "no reservation left" no_reservations ;;
-    9_1) check Q9 "direct ReleaseRequest was approved and then deleted" lacks kubectl -n shop-direct get releaserequest web-manual ;;
+    9_1)
+      check Q9.1 "direct ReleaseRequest completed after Approved and Deploying" is Completed jp shop-direct releaserequest/web-manual '{.status.phase}'
+      check Q9.2 "it was approved before Green started" test -n "$(jp shop-direct releaserequest/web-manual '{.status.approvedAt}')" ;;
+    9_2) check Q9.3 "direct ReleaseRequest is deleted" lacks kubectl -n shop-direct get releaserequest web-manual ;;
     cleanup_1)
       check Q10.1 "CapacityOps CRDs are removed" lacks kubectl get crd capacitypolicies.capacity.capacityops.io
       check Q10.2 "operator namespace is removed" lacks kubectl get namespace capacityops-system
