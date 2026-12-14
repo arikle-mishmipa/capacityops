@@ -1,5 +1,7 @@
 # Publication procedure for v1.0.0-alpha.1
 
+**Completed on 2026-12-14** ([release](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1)). Kept as a record; do not run it again.
+
 The merge of the release pull request is the last step of preparation. **Every step below changes GitHub and needs the owner's approval first.** Run the commands from the repository root on an up-to-date `main`, with `gh` authenticated as `arikle-mishmipa`.
 
 | | |

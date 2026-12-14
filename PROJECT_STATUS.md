@@ -1,12 +1,16 @@
 # CapacityOps project status
 
-Last updated: 2026-12-14 · Current phase: **v1.0.0-alpha.1 release preparation** on `release/v1.0.0-alpha.1` (from `main` at `6633f85`, Phase D). Phase D closed ([closure report](docs/phase-d-closure.md)). Phase E is implemented on the unmerged branch `feature/phase-e`, awaiting the owner's merge decision; it is **not** part of v1.0.0-alpha.1.
+Last updated: 2026-12-14 · **v1.0.0-alpha.1 is published** (public technical preview). No further phase is approved. Phase D closed ([closure report](docs/phase-d-closure.md)). Phase E is implemented on the unmerged branch `feature/phase-e`, awaiting the owner's merge decision; it is **not** part of v1.0.0-alpha.1.
 
 ### v1.0.0-alpha.1 release (2026-12-14)
-- **State:** release candidate, delivered by [pull request #2](https://github.com/arikle-mishmipa/capacityops/pull/2). It is published only once the GitHub release for tag `v1.0.0-alpha.1` exists. Publishing, the tag, repository settings, labels, milestones and issues each need the owner's approval ([publication procedure](docs/release/v1.0.0-alpha.1/publication.md)).
+- **State:** published as a [GitHub pre-release](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1), source code only. Annotated tag `v1.0.0-alpha.1` on `91a8f360e2068051ecee0edada470208134ef078` (merge of [pull request #2](https://github.com/arikle-mishmipa/capacityops/pull/2)).
+- **Repository:** description, topics, private vulnerability reporting and `main` protection (pull request, `Tests` and `Lint` required; administrators exempt) applied; Wiki and Projects off. Backlog created as [22 issues](https://github.com/arikle-mishmipa/capacityops/issues) in [4 milestones](https://github.com/arikle-mishmipa/capacityops/milestones).
+- **Release commit CI:** Tests (run 49347962720), Lint (49347962437), release validation (49347962290), Kind e2e (49348009943: gate 44/44, HPA 9/9), all passed.
+- **Evidence:** CI logs and artifacts of Phase D, the release and Phase E are kept outside the repository, unpublished.
+- **Image artifacts:** the seven Phase E `capacityops-image` artifacts, built without third-party notices, were deleted.
 - **Scope:** Phase D capabilities only. Excluded: everything from Phase E (revision lock, Helm chart, gate authentication and NetworkPolicy, break-glass, HA, multi-arch images).
 - **Security update:** Go 1.27.5 and patched `x/net`, `grpc`, `x/text`, OpenTelemetry. `govulncheck`: 14 reachable findings in the baseline → 0 (one `cel-go` finding present and not called).
-- **Validated commit:** `1a05eca93172c0822dde1759c9351ffb8cb7d214`: Tests (run 49328448896), Lint (49328448805), release validation (49328448717: documentation, vulnerability scans, quick start 28/28), Kind e2e (49328449886: gate 44/44, HPA 9/9). The merge commit is validated again; see the pull request.
+- **Validated commit:** `1a05eca93172c0822dde1759c9351ffb8cb7d214`: Tests (run 49328448896), Lint (49328448805), release validation (49328448717: documentation, vulnerability scans, quick start 28/28), Kind e2e (49328449886: gate 44/44, HPA 9/9). The merge commit was validated again (above).
 - **Benchmark (run 49328449886):** 3 vs 5 production replicas, 115 s vs 5 s below the HPA target (about 95.7%), 16 vs 0 refused pods, zero HTTP errors.
 - **Fixed during validation:** `govulncheck` v1.1.4 crashed on Linux (now v1.11.0); the HPA report silently dropped load segments (published totals corrected); the direct-request example did not demonstrate approval.
 - **Licensing:** ownership statement approved; no open-source licence for original code; Kubebuilder scaffolding treated as Apache-2.0. **Required before any image distribution:** notices inside the image.
@@ -763,4 +767,4 @@ See architecture §10 (R1–R22; R17–R22 are new in Phase C). Also:
 - If an installation exists: delete CapacityPolicies **before** uninstalling the operator, or the ledger finalizer will hold them (R21).
 
 ## Next phase
-Phase E: admission guardrails, break-glass, HA, Helm and image CI (plan above). Not started; needs owner approval, and a decision on merging `feature/phase-d` into `main`.
+None approved. Phase E is implemented on `feature/phase-e` and needs the owner's decision on merging; before its workflow runs again, its image artifact upload must change ([NOTICE.md](NOTICE.md)). Open work is in the [issues](https://github.com/arikle-mishmipa/capacityops/issues).

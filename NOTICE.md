@@ -29,7 +29,9 @@ The following material is **not** the owner's and keeps its own licence. Nothing
 
 This release publishes **no** binaries or container images.
 
-**Release requirement before any future image distribution:** the container image must contain the third-party notices. Today's `Dockerfile` does not copy them into the image.
+**Mandatory requirement before any container image distribution:** the image must contain the third-party notices. Today's `Dockerfile` does not copy them into the image, so no image may be distributed until it does. Uploading an image as a workflow artifact of this public repository counts as distribution.
+
+The unmerged Phase E workflow uploaded image archives without these notices as artifacts. All seven were deleted on 2026-12-14. Its upload step must be changed before that workflow runs again.
 
 Anyone who builds and distributes them, the owner included in future releases, must:
 

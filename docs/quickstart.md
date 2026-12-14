@@ -59,8 +59,6 @@ cd capacityops
 git checkout v1.0.0-alpha.1
 ```
 
-If the tag does not exist yet, skip the checkout and stay on `main`.
-
 ### 2. Create the cluster and install Flagger
 
 ```bash

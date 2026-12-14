@@ -35,7 +35,7 @@ Read this file, then [PROJECT_STATUS.md](PROJECT_STATUS.md) (current phase, resu
 ## Layout
 (Lab: `lab/kind` holds the reproducible Flagger experiments, see its README.)
 
-`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` ledger (CAS store, binding, snapshot, authorization) · `internal/controller` reconcilers · `internal/integrations/flagger` gate HTTP server and Canary reader · `internal/storage` pure storage preflight · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` Helm · `lab/kind`, `lab/gke` · `tests/` e2e/integration (`tests/kind`: Phase D Flagger scenarios, GitHub Actions only) · `docs/`.
+`api/v1alpha1` CRD types · `internal/capacity` pure calculation engine · `internal/reservation` ledger (CAS store, binding, snapshot, authorization) · `internal/controller` reconcilers · `internal/integrations/flagger` gate HTTP server and Canary reader · `internal/storage` pure storage preflight · `config/` kustomize (generated CRDs/RBAC) · `charts/capacityops` (placeholder on `main`; the Helm chart is unreleased) · `lab/kind`, `lab/gke` · `tests/` e2e/integration (`tests/kind`: Phase D Flagger scenarios, GitHub Actions only) · `docs/`.
 
 ## Commands
 - `make manifests generate` after any change to `api/` or to RBAC markers.

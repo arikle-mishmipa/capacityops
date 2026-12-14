@@ -4,11 +4,13 @@ This roadmap lists intended releases and their exit criteria. **It sets no dates
 
 | Release | Theme | Status |
 |---|---|---|
-| v1.0.0-alpha.1 | First public technical preview: capacity engine, reservation ledger, Flagger Blue/Green gate, storage preflight | pre-release; published once on the [Releases page](https://github.com/arikle-mishmipa/capacityops/releases) |
+| v1.0.0-alpha.1 | First public technical preview: capacity engine, reservation ledger, Flagger Blue/Green gate, storage preflight | [published 2026-12-14](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1) (pre-release) |
 | v1.0.0-alpha.2 | Safety and reliability stabilization | planned |
 | v1.0.0-beta.1 | Observability and comprehensive regression | planned |
 | v1.0.0-rc.1 | Realistic platform and cloud validation | planned |
 | v1.0.0 | Stable release after explicit production-readiness criteria are met | planned |
+
+Open work is tracked in [issues](https://github.com/arikle-mishmipa/capacityops/issues), grouped by [milestone](https://github.com/arikle-mishmipa/capacityops/milestones).
 
 ## v1.0.0-alpha.2: safety and reliability stabilization
 
