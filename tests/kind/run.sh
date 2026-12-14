@@ -229,23 +229,28 @@ k06_race() { # E01 race: template writes race the approval, the lock and Green c
   set_rev $ns $app_name v8
   # 40 writes, one every 0.5 s, starting at once: some land before the
   # reservation, the rest must be refused once the lock holds.
+  # Each line records when the write was sent and when kubectl returned: a
+  # write is admitted somewhere in between, so only the send time bounds it.
+  local sent res
   for i in $(seq 1 40); do
+    sent="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
     if k -n $ns set env deploy/$app_name "PODINFO_UI_MESSAGE=v8-r$i" >/dev/null 2>&1; then
-      printf '%s\tadmitted\tv8-r%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$i" >>"$w"
+      res=admitted
     else
-      printf '%s\trefused\tv8-r%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$i" >>"$w"
+      res=refused
     fi
+    printf '%s\t%s\t%s\tv8-r%s\n' "$sent" "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$res" "$i" >>"$w"
     sleep 0.5
   done
   wait_for 300 phase_is $ns $app_name Succeeded
   snap $ns e01-race
   operator_logs >"$EVIDENCE/$ns/race-operator.log" 2>&1 || true
-  local last; last="$(awk -F'\t' '$2=="admitted"{v=$3} END{print v}' "$w")"
+  local last; last="$(awk -F'\t' '$3=="admitted"{v=$4} END{print v}' "$w")"
   [ -n "$last" ] || last=v8
   log "race: $(grep -c admitted "$w") admitted, $(grep -c refused "$w") refused, last admitted $last"
   check E01.6 "E01 race: some writes were refused by the lock" grep -q refused "$w"
   check E01.7 "E01 race: Flagger promoted exactly the last admitted revision" primary_is $ns $app_name "$last"
-  check E01.8 "E01 race: no write was admitted after the gate's first 200" \
+  check E01.8 "E01 race: no write sent after the gate's first 200 was admitted" \
     python3 -I "$KIND_DIR/race_report.py" "$w" "$EVIDENCE/$ns/race-operator.log" $ns $app_name
   wait_for 120 reservations_are e2e-enforce 0
 }

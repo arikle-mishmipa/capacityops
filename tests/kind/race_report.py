@@ -2,10 +2,17 @@
 
 Usage: race_report.py <writes.tsv> <operator.log> <namespace> <canary>
 
-writes.tsv holds "<RFC3339 ms>\t<admitted|refused>\t<value>" lines from the
-writer loop. operator.log is the CapacityOps log (JSON lines, optionally
-prefixed by "[pod/...] "). Exit 0 when every admitted write precedes the first
-confirm-rollout 200 for the canary that follows the first write.
+writes.tsv holds "<sent>\t<returned>\t<admitted|refused>\t<value>" lines
+(RFC3339, ms) from the writer loop. operator.log is the CapacityOps log (JSON
+lines, optionally prefixed by "[pod/...] ").
+
+A write is admitted somewhere between the time it was sent and the time
+kubectl returned, so only the send time bounds it. Exit 0 when no admitted
+write was sent after the first confirm-rollout 200 for the canary that follows
+the first write. Admitted writes still in flight at that 200 are listed as
+in-flight: the client clock cannot order them, and the run checks them by
+identity instead (E01.7: Flagger promoted exactly the last admitted revision,
+which the gate took from the live target before it answered).
 """
 import json
 import sys
@@ -31,8 +38,8 @@ def main():
     with open(writes_path) as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
-            if len(parts) == 3:
-                writes.append((ts(parts[0]), parts[1], parts[2]))
+            if len(parts) == 4:
+                writes.append((ts(parts[0]), ts(parts[1]), parts[2], parts[3]))
     if not writes:
         print("no writes recorded")
         return 1
@@ -57,11 +64,15 @@ def main():
         print("no confirm-rollout 200 after the first write")
         return 1
     first = min(approvals)
-    late = [w for w in writes if w[1] == "admitted" and w[0] > first]
-    admitted = sum(1 for w in writes if w[1] == "admitted")
-    print(f"writes={len(writes)} admitted={admitted} first_200_after_start={first - start:.3f}s late_admitted={len(late)}")
+    admitted = [w for w in writes if w[2] == "admitted"]
+    late = [w for w in admitted if w[0] > first]
+    in_flight = [w for w in admitted if w[0] <= first < w[1]]
+    print(f"writes={len(writes)} admitted={len(admitted)} first_200_after_start={first - start:.3f}s "
+          f"late_admitted={len(late)} in_flight_admitted={len(in_flight)}")
+    for w in in_flight:
+        print(f"IN-FLIGHT {w[3]} sent={w[0] - first:+.3f}s returned={w[1] - first:+.3f}s")
     for w in late:
-        print(f"LATE {w}")
+        print(f"LATE {w[3]} sent={w[0] - first:+.3f}s")
     return 1 if late else 0
 
 
