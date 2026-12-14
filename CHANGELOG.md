@@ -10,7 +10,7 @@ Nothing yet.
 
 Published as a [GitHub pre-release](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1), source code only.
 
-**First Public Technical Preview.** Experimental; not recommended for production use. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
+**First Public Technical Preview.** Evaluation release for testing and feedback in an isolated cluster. Contains the capabilities developed in roadmap phases A–D. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) before evaluating.
 
 ### Added
 - A corrected HPA experiment report: it silently dropped load segments whose JSON a log message had split. The published request totals were recomputed from the raw logs.

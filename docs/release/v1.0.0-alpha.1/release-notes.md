@@ -1,6 +1,6 @@
 # CapacityOps v1.0.0-alpha.1 | First Public Technical Preview
 
-> **Experimental. For isolated technical evaluation only: do not install this release in production, or in a shared or untrusted cluster.**
+> **Evaluation release. Intended for testing and feedback in an isolated cluster.**
 >
 > - The gate is **not authenticated**.
 > - No gate **NetworkPolicy** is included.

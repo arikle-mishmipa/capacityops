@@ -9,13 +9,13 @@
 
 | | |
 |---|---|
-| **Project status** | Experimental, **not recommended for production use** |
+| **Project status** | Experimental evaluation release, open for testing and feedback |
 | **Latest release** | [`v1.0.0-alpha.1`](https://github.com/arikle-mishmipa/capacityops/releases/tag/v1.0.0-alpha.1), a public technical preview (pre-release), published 2026-12-14 as source code only |
 | **Tested with** | Kubernetes 1.34 (Kind, GitHub Actions) and a 1.37 API server (envtest); Flagger 1.45.0, Blue/Green, `provider: kubernetes`. Other versions are untested ([compatibility](docs/compatibility.md)) |
 | **Installation** | from source only; no published image and no Helm chart in this release ([quick start](docs/quickstart.md)) |
 | **Licence** | no open-source licence is granted; see [NOTICE.md](NOTICE.md) |
 
-> **Experimental. For isolated technical evaluation only: do not install this release in production, or in a shared or untrusted cluster.**
+> **Evaluation release. Intended for testing and feedback in an isolated cluster.**
 >
 > - The gate is **not authenticated**.
 > - No gate **NetworkPolicy** is included.
